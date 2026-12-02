@@ -137,6 +137,7 @@ static void test_protocol_gate_cfg_ping_and_rejects(void)
     assert(msg.data.cfg.has_brightness && msg.data.cfg.brightness == 10);
     assert(!msg.data.cfg.has_rgb);
     assert(msg.data.cfg.has_hold_ms && msg.data.cfg.hold_ms == 2500);
+    assert(!msg.data.cfg.has_welcome);
 
     const char *ping = "{\"t\":\"ping\",\"v\":1,\"ts\":1733100000}";
     assert(pk_protocol_parse_line(ping, strlen(ping), &msg));
@@ -166,6 +167,35 @@ static void test_protocol_gate_cfg_ping_and_rejects(void)
 
     n = pk_format_pong(out, sizeof(out), 1733100000LL, 60);
     assert(strcmp(out, "{\"t\":\"pong\",\"v\":1,\"ts\":1733100000,\"fps\":60}\n") == 0);
+}
+
+static pk_cfg_msg_t parse_cfg_vector(const char *line)
+{
+    pk_host_msg_t msg;
+    assert(pk_protocol_parse_line(line, strlen(line), &msg));
+    assert(msg.type == PK_MSG_CFG);
+    return msg.data.cfg;
+}
+
+static void test_protocol_welcome(void)
+{
+    pk_cfg_msg_t cfg = parse_cfg_vector("{\"welcome\":\"Hello Wendy, Welcome back\",\"t\":\"cfg\"}");
+    assert(cfg.has_welcome && strcmp(cfg.welcome, "Hello Wendy, Welcome back") == 0);
+    cfg = parse_cfg_vector("{\"t\":\"cfg\",\"welcome\":\"\"}");
+    assert(cfg.has_welcome && cfg.welcome[0] == '\0');
+    cfg = parse_cfg_vector("{\"t\":\"cfg\",\"welcome\":\"01234567890123456789012345678901234567890123456789\"}");
+    assert(cfg.has_welcome && strcmp(cfg.welcome, "012345678901234567890123456789012345678901234567") == 0);
+    cfg = parse_cfg_vector("{\"t\":\"cfg\",\"welcome\":\"a\\r\\n\\t\\b\\f\\u0000\\u001f"
+                           "\x7f" "\xe4\xb8\xad" "\\u4e2d\\ud83d\\udc1f\\u0020\\u0042\"}");
+    assert(cfg.has_welcome && strcmp(cfg.welcome, "a B") == 0);
+    cfg = parse_cfg_vector("{\"t\":\"cfg\",\"welcome\":{\"nested\":\"ignore\"},\"rgb\":false}");
+    assert(!cfg.has_welcome && cfg.has_rgb && !cfg.rgb);
+
+    const char *gate = "{\"t\":\"gate\",\"id\":\"boot-interrupt\"}";
+    pk_host_msg_t msg;
+    assert(pk_protocol_parse_line(gate, strlen(gate), &msg) && msg.type == PK_MSG_GATE);
+    assert(strcmp(msg.data.gate.agent, "Agent") == 0);
+    assert(strcmp(msg.data.gate.rule, "confirm") == 0);
 }
 
 static void test_ecg_waveform_and_phosphor_engine(void)
@@ -371,6 +401,54 @@ static size_t render_to_panel(ui_renderer_t *ui, uint16_t *fb, uint16_t *panel,
         }
     }
     return count;
+}
+
+static void test_welcome_transition(void)
+{
+    const size_t pixels = LCD_WIDTH * LCD_HEIGHT;
+    ui_renderer_t *ui = calloc(1, sizeof(*ui));
+    uint16_t *fb = calloc(pixels, sizeof(*fb));
+    uint16_t *panel = calloc(pixels, sizeof(*panel));
+    uint16_t *scope = calloc(pixels, sizeof(*scope));
+    assert(ui && fb && panel && scope);
+    display_region_t dirty[UI_MAX_DIRTY_REGIONS];
+    ui_view_state_t view = {
+        .agent = "PULSEKEY", .bpm = STANDBY_BPM, .amp = 0.65f,
+        .color = {56, 189, 248}, .msg = "STANDBY",
+    };
+
+    ui_renderer_init(ui);
+    assert(render_to_panel(ui, fb, scope, &view, 2000, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(scope[25 * LCD_WIDTH + UI_SIDEBAR_X] == pk_rgb565(14, 37, 45));
+
+    strcpy(view.boot_welcome, "Hello Wendy, Welcome back");
+    ui_renderer_init(ui);
+    assert(render_to_panel(ui, fb, panel, &view, 200, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(panel[12 * LCD_WIDTH + 12] == pk_rgb565(16, 52, 51));
+    assert(render_to_panel(ui, fb, panel, &view, 1999, dirty) == 0);
+    assert(render_to_panel(ui, fb, panel, &view, 2000, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(memcmp(panel, scope, pixels * sizeof(*panel)) == 0);
+    assert(render_to_panel(ui, fb, panel, &view, 2016, dirty) == 1);
+    assert(region_is(dirty[0], 0, UI_SCOPE_Y, UI_SCOPE_W, UI_SCOPE_H));
+
+    ui_renderer_init(ui);
+    assert(render_to_panel(ui, fb, panel, &view, 1000, dirty) == 1);
+    view.gate_active = true;
+    view.gate_remaining_ms = 30000;
+    assert(render_to_panel(ui, fb, panel, &view, 1016, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(panel[16 * LCD_WIDTH + 245] == pk_rgb565(185, 28, 28));
+    view.gate_active = false;
+    assert(render_to_panel(ui, fb, panel, &view, 2000, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(memcmp(panel, scope, pixels * sizeof(*panel)) == 0);
+    free(scope);
+    free(panel);
+    free(fb);
+    free(ui);
 }
 
 static void test_ui_renderer_dirty_regions_and_gate(void)
@@ -621,6 +699,24 @@ static int write_scope_fixture(void)
     return written == LCD_WIDTH * LCD_HEIGHT ? 0 : 1;
 }
 
+static int write_welcome_fixture(pk_cfg_msg_t cfg)
+{
+    const size_t pixels = LCD_WIDTH * LCD_HEIGHT;
+    ui_renderer_t *ui = calloc(1, sizeof(*ui));
+    uint16_t *fb = calloc(pixels, sizeof(*fb));
+    assert(ui && fb && cfg.has_welcome);
+    ui_renderer_init(ui);
+    ui_view_state_t view = scope_fixture();
+    memcpy(view.boot_welcome, cfg.welcome, sizeof(view.boot_welcome));
+    display_region_t dirty[UI_MAX_DIRTY_REGIONS];
+    assert(ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1000, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    size_t written = fwrite(fb, sizeof(*fb), pixels, stdout);
+    free(fb);
+    free(ui);
+    return written == pixels ? 0 : 1;
+}
+
 static void test_session_hello_timeout_and_reconnect(void)
 {
     pk_session_sm_t sm;
@@ -673,13 +769,23 @@ static void test_60fps_tick_cadence(void)
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--scope-fixture") == 0) return write_scope_fixture();
+    if (argc == 3 && strcmp(argv[1], "--welcome-fixture") == 0) {
+        return write_welcome_fixture(parse_cfg_vector(argv[2]));
+    }
+    if (argc == 3 && strcmp(argv[1], "--cfg-welcome") == 0) {
+        pk_cfg_msg_t cfg = parse_cfg_vector(argv[2]);
+        puts(cfg.has_welcome ? cfg.welcome : "-absent-");
+        return 0;
+    }
     test_protocol_pulse_and_clamping();
     test_protocol_lanes();
     test_protocol_gate_cfg_ping_and_rejects();
+    test_protocol_welcome();
     test_ecg_waveform_and_phosphor_engine();
     test_physiological_variation();
     test_button_and_gate_safety_sm();
     test_ui_renderer_dirty_regions_and_gate();
+    test_welcome_transition();
     test_status_strip_and_bpm();
     test_multi_lane_scope_and_peak_color();
     test_session_hello_timeout_and_reconnect();

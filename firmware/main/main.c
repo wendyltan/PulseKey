@@ -2,12 +2,15 @@
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 
 #include "board_config.h"
 #include "button_input.h"
@@ -38,6 +41,53 @@ typedef struct {
 
 static app_state_t s_app;
 static char s_mac_str[20] = "00:00:00:00:00:00";
+static char s_welcome[PK_MAX_WELCOME_LEN + 1] = "Hello Wendy, Welcome back";
+static QueueHandle_t s_welcome_updates;
+
+static void load_welcome(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "Recovering NVS (%s)", esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err == ESP_OK) err = nvs_flash_init();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "NVS init failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    nvs_handle_t handle;
+    err = nvs_open("pulsekey", NVS_READONLY, &handle);
+    if (err == ESP_OK) {
+        char stored[sizeof(s_welcome)];
+        size_t size = sizeof(stored);
+        err = nvs_get_str(handle, "welcome", stored, &size);
+        nvs_close(handle);
+        if (err == ESP_OK) memcpy(s_welcome, stored, size);
+    }
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "Welcome read failed: %s", esp_err_to_name(err));
+    }
+}
+
+static void save_welcome(const char *welcome)
+{
+    if (strcmp(s_welcome, welcome) == 0) return;
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("pulsekey", NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_str(handle, "welcome", welcome);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err == ESP_OK) {
+        strcpy(s_welcome, welcome);
+    } else {
+        ESP_LOGW(TAG, "Welcome write failed: %s", esp_err_to_name(err));
+    }
+}
 
 static uint32_t uptime_ms(void)
 {
@@ -121,6 +171,8 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
     }
     case PK_MSG_GATE: {
         const pk_gate_msg_t *g = &msg.data.gate;
+        // A gate can be canceled before the renderer sees it.
+        s_app.view.boot_welcome[0] = '\0';
         s_app.view.gate_active = true;
         memcpy(s_app.view.gate_id, g->id, sizeof(s_app.view.gate_id));
         memcpy(s_app.view.gate_agent, g->agent, sizeof(s_app.view.gate_agent));
@@ -170,6 +222,9 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
 
     if (apply_brightness) {
         display_set_brightness(new_brightness);
+    }
+    if (msg.type == PK_MSG_CFG && msg.data.cfg.has_welcome) {
+        xQueueOverwrite(s_welcome_updates, msg.data.cfg.welcome);
     }
     if (send_hello_now) {
         send_hello();
@@ -343,6 +398,11 @@ void app_main(void)
     s_app.hold_ms = 1000;
     s_app.measured_fps = TARGET_FPS;
     apply_standby_defaults(&s_app.view);
+    load_welcome();
+    memcpy(s_app.view.boot_welcome, s_welcome, sizeof(s_welcome));
+    StaticQueue_t welcome_queue;
+    uint8_t welcome_queue_item[sizeof(s_welcome)];
+    s_welcome_updates = xQueueCreateStatic(1, sizeof(s_welcome), welcome_queue_item, &welcome_queue);
 
     ESP_LOGI(TAG, "Initializing PulseKey firmware %s (%s)", PULSEKEY_FW_VERSION, s_mac_str);
 
@@ -355,4 +415,12 @@ void app_main(void)
 
     xTaskCreatePinnedToCore(comms_task, "pk_comms", 6144, NULL, 4, NULL, 0);
     xTaskCreatePinnedToCore(render_task, "pk_render", 8192, NULL, 5, NULL, 1);
+
+    // Persist the latest request on the main task so serial RX can keep draining.
+    char next_welcome[sizeof(s_welcome)];
+    while (1) {
+        if (xQueueReceive(s_welcome_updates, next_welcome, portMAX_DELAY) == pdTRUE) {
+            save_welcome(next_welcome);
+        }
+    }
 }
