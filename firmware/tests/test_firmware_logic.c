@@ -1,0 +1,266 @@
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "protocol.h"
+#include "ecg_synth.h"
+#include "button_input.h"
+#include "ui_renderer.h"
+#include "board_config.h"
+
+static void test_protocol_pulse_and_clamping(void)
+{
+    pk_host_msg_t msg;
+
+    const char *vec =
+        "{\"t\":\"pulse\",\"v\":1,\"agent\":\"Codex\",\"state\":\"running\","
+        "\"bpm\":112,\"amp\":0.85,\"color\":\"#10B981\",\"dots\":[2,1,0,0,0,0],"
+        "\"msg\":\"RUN: swift test\",\"extra_obj\":{\"nested\":[1,2,true]}}";
+    assert(pk_protocol_parse_line(vec, strlen(vec), &msg));
+    assert(msg.type == PK_MSG_PULSE);
+    assert(msg.data.pulse.has_agent && strcmp(msg.data.pulse.agent, "Codex") == 0);
+    assert(msg.data.pulse.has_state && msg.data.pulse.state == PK_STATE_RUNNING);
+    assert(msg.data.pulse.has_bpm && msg.data.pulse.bpm == 112);
+    assert(msg.data.pulse.has_amp && fabsf(msg.data.pulse.amp - 0.85f) < 0.001f);
+    assert(msg.data.pulse.has_color &&
+           msg.data.pulse.color.r == 0x10 &&
+           msg.data.pulse.color.g == 0xB9 &&
+           msg.data.pulse.color.b == 0x81);
+    assert(msg.data.pulse.has_dots);
+    assert(msg.data.pulse.dots[0] == 2 && msg.data.pulse.dots[1] == 1 && msg.data.pulse.dots[5] == 0);
+    assert(msg.data.pulse.has_msg && strcmp(msg.data.pulse.msg, "RUN: swift test") == 0);
+
+    // Boundary clamping + truncation
+    const char *clamped =
+        "{\"t\":\"pulse\",\"v\":1,\"agent\":\"VeryLongAgentName12345\","
+        "\"state\":\"frozen\",\"bpm\":999,\"amp\":0.01,\"dots\":[9,-1,3,4,2,1,4],"
+        "\"msg\":\"1234567890123456789012345678EXTRA\"}";
+    assert(pk_protocol_parse_line(clamped, strlen(clamped), &msg));
+    assert(msg.type == PK_MSG_PULSE);
+    assert(strlen(msg.data.pulse.agent) == PK_MAX_AGENT_LEN);
+    assert(msg.data.pulse.state == PK_STATE_FROZEN);
+    assert(msg.data.pulse.bpm == 180);
+    assert(fabsf(msg.data.pulse.amp - 0.1f) < 0.001f);
+    assert(msg.data.pulse.dots[0] == 4 && msg.data.pulse.dots[1] == 0 && msg.data.pulse.dots[2] == 3);
+    assert(strlen(msg.data.pulse.msg) == PK_MAX_MSG_LEN);
+
+    const char *low_bpm = "{\"t\":\"pulse\",\"v\":1,\"bpm\":10,\"amp\":5.0}";
+    assert(pk_protocol_parse_line(low_bpm, strlen(low_bpm), &msg));
+    assert(msg.data.pulse.bpm == 45);
+    assert(fabsf(msg.data.pulse.amp - 1.0f) < 0.001f);
+}
+
+static void test_protocol_gate_cfg_ping_and_rejects(void)
+{
+    pk_host_msg_t msg;
+
+    const char *gate =
+        "{\"t\":\"gate\",\"v\":1,\"id\":\"req_001\",\"agent\":\"Codex\","
+        "\"rule\":\"force_push\",\"cmd\":\"git push --force origin main\",\"timeout_ms\":30000}";
+    assert(pk_protocol_parse_line(gate, strlen(gate), &msg));
+    assert(msg.type == PK_MSG_GATE);
+    assert(strcmp(msg.data.gate.id, "req_001") == 0);
+    assert(strcmp(msg.data.gate.agent, "Codex") == 0);
+    assert(strcmp(msg.data.gate.rule, "force_push") == 0);
+    assert(strcmp(msg.data.gate.cmd, "git push --force origin main") == 0);
+    assert(msg.data.gate.timeout_ms == 30000);
+
+    const char *cancel = "{\"t\":\"gate_cancel\",\"v\":1,\"id\":\"req_001\",\"reason\":\"timeout\"}";
+    assert(pk_protocol_parse_line(cancel, strlen(cancel), &msg));
+    assert(msg.type == PK_MSG_GATE_CANCEL);
+    assert(strcmp(msg.data.gate_cancel.id, "req_001") == 0);
+    assert(strcmp(msg.data.gate_cancel.reason, "timeout") == 0);
+
+    // Partial cfg only sets provided flags
+    const char *cfg = "{\"t\":\"cfg\",\"v\":1,\"brightness\":5,\"hold_ms\":9999}";
+    assert(pk_protocol_parse_line(cfg, strlen(cfg), &msg));
+    assert(msg.type == PK_MSG_CFG);
+    assert(msg.data.cfg.has_brightness && msg.data.cfg.brightness == 10);
+    assert(!msg.data.cfg.has_rgb);
+    assert(msg.data.cfg.has_hold_ms && msg.data.cfg.hold_ms == 2500);
+
+    const char *ping = "{\"t\":\"ping\",\"v\":1,\"ts\":1733100000}";
+    assert(pk_protocol_parse_line(ping, strlen(ping), &msg));
+    assert(msg.type == PK_MSG_PING);
+    assert(msg.data.ping.has_ts && msg.data.ping.ts == 1733100000LL);
+
+    // Unknown type & malformed lines
+    const char *unk = "{\"t\":\"future_evt\",\"v\":1,\"foo\":[1,2,3]}";
+    assert(pk_protocol_parse_line(unk, strlen(unk), &msg));
+    assert(msg.type == PK_MSG_UNKNOWN);
+
+    assert(!pk_protocol_parse_line("{bad", 4, &msg));
+    assert(!pk_protocol_parse_line("{}", 2, &msg));
+    assert(!pk_protocol_parse_line("{\"t\":\"gate\",\"v\":1}", 19, &msg)); // missing id
+
+    // Formatters
+    char out[256];
+    size_t n = pk_format_hello(out, sizeof(out), "0.1.0", "waveshare-s3-1.47", "48:CA:43:A4:CB:D0");
+    assert(n > 0 && out[n - 1] == '\n');
+    assert(strstr(out, "\"t\":\"hello\"") != NULL);
+
+    n = pk_format_btn_focus(out, sizeof(out));
+    assert(strcmp(out, "{\"t\":\"btn\",\"v\":1,\"action\":\"focus\"}\n") == 0);
+
+    n = pk_format_gate_resp(out, sizeof(out), "req_001", PK_GATE_APPROVE, 1020);
+    assert(strcmp(out, "{\"t\":\"gate_resp\",\"v\":1,\"id\":\"req_001\",\"decision\":\"approve\",\"hold_ms\":1020}\n") == 0);
+
+    n = pk_format_pong(out, sizeof(out), 1733100000LL, 60);
+    assert(strcmp(out, "{\"t\":\"pong\",\"v\":1,\"ts\":1733100000,\"fps\":60}\n") == 0);
+}
+
+static void test_ecg_waveform_and_phosphor_engine(void)
+{
+    float p_wave = ecg_sample_pqrst(0.150f, 1.0f, PK_STATE_RUNNING);
+    float q_dip  = ecg_sample_pqrst(0.262f, 1.0f, PK_STATE_RUNNING);
+    float r_peak = ecg_sample_pqrst(0.295f, 1.0f, PK_STATE_RUNNING);
+    float s_dip  = ecg_sample_pqrst(0.326f, 1.0f, PK_STATE_RUNNING);
+    float t_wave = ecg_sample_pqrst(0.535f, 1.0f, PK_STATE_RUNNING);
+
+    assert(p_wave > 0.05f && p_wave < 0.25f);
+    assert(q_dip < -0.05f);
+    assert(r_peak > 0.85f);
+    assert(s_dip < -0.15f);
+    assert(t_wave > 0.15f && t_wave < 0.40f);
+
+    float r_frozen = ecg_sample_pqrst(0.295f, 1.0f, PK_STATE_FROZEN);
+    assert(r_frozen < r_peak * 0.25f);
+
+    ecg_engine_t *eng = (ecg_engine_t *)calloc(1, sizeof(ecg_engine_t));
+    assert(eng != NULL);
+    ecg_engine_init(eng);
+
+    uint16_t *scope_buf = (uint16_t *)calloc(ECG_SCOPE_W * ECG_SCOPE_H, sizeof(uint16_t));
+    assert(scope_buf != NULL);
+
+    pk_rgb8_t emerald = {0x10, 0xB9, 0x81};
+    bool saw_r_flash = false;
+    int hx = 0, hy = 0;
+    for (int f = 0; f < 120; f++) {
+        ecg_engine_step(eng, 1.0f / 60.0f, 90, 0.9f, PK_STATE_RUNNING, emerald, &hx, &hy);
+        if (eng->r_flash > 0.8f) {
+            saw_r_flash = true;
+        }
+    }
+    assert(saw_r_flash);
+    assert(hx >= 0 && hx < ECG_SCOPE_W);
+    assert(hy >= 0 && hy < ECG_SCOPE_H);
+
+    ecg_engine_composite(eng, scope_buf, hx, hy, emerald);
+    // Leading cursor dot must be bright white (0xFFFF)
+    assert(scope_buf[hy * ECG_SCOPE_W + hx] == 0xFFFF);
+
+    free(scope_buf);
+    free(eng);
+}
+
+static void test_button_and_gate_safety_sm(void)
+{
+    button_sm_t sm;
+    button_sm_init(&sm);
+    button_event_t evt;
+    float prog = 0.0f;
+
+    // 1. Short bounce (<25ms) ignored
+    assert(!button_sm_step(&sm, true, 10, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, false, 20, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, false, 60, 25, false, 1000, &evt, &prog));
+
+    // 2. Normal short press emits focus on release
+    assert(!button_sm_step(&sm, true, 100, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 130, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, false, 160, 25, false, 1000, &evt, &prog));
+    assert(button_sm_step(&sm, false, 185, 25, false, 1000, &evt, &prog));
+    assert(evt.type == BTN_EVT_SHORT_FOCUS);
+
+    // 3. Anti-accidental-press: button held BEFORE Gate arrives cannot approve it
+    assert(!button_sm_step(&sm, true, 200, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 230, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 250, 25, true, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 1500, 25, true, 1000, &evt, &prog));
+    assert(prog == 0.0f);
+    // Release stale hold -> ignored cleanly
+    assert(!button_sm_step(&sm, false, 1520, 25, true, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, false, 1550, 25, true, 1000, &evt, &prog));
+
+    // 4. Fresh short tap in Gate mode -> DENY
+    assert(!button_sm_step(&sm, true, 1600, 25, true, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 1630, 25, true, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 1800, 25, true, 1000, &evt, &prog));
+    assert(prog > 0.15f && prog < 0.25f);
+    assert(!button_sm_step(&sm, false, 1820, 25, true, 1000, &evt, &prog));
+    assert(button_sm_step(&sm, false, 1850, 25, true, 1000, &evt, &prog));
+    assert(evt.type == BTN_EVT_GATE_DENY);
+
+    // 5. Fresh full hold >= 1000ms -> APPROVE immediately, release does not trigger focus
+    assert(!button_sm_step(&sm, true, 2000, 25, true, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 2030, 25, true, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, true, 2600, 25, true, 1000, &evt, &prog));
+    assert(prog > 0.5f && prog < 0.7f);
+    assert(button_sm_step(&sm, true, 3035, 25, true, 1000, &evt, &prog));
+    assert(evt.type == BTN_EVT_GATE_APPROVE);
+    assert(evt.hold_ms >= 1000);
+    // Gate closes while user still has finger on button -> releasing must not fire focus
+    assert(!button_sm_step(&sm, true, 3050, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, false, 3100, 25, false, 1000, &evt, &prog));
+    assert(!button_sm_step(&sm, false, 3130, 25, false, 1000, &evt, &prog));
+}
+
+static void test_ui_renderer_dirty_bands_and_gate(void)
+{
+    ui_renderer_t *ui = (ui_renderer_t *)calloc(1, sizeof(ui_renderer_t));
+    uint16_t *fb = (uint16_t *)calloc(LCD_WIDTH * LCD_HEIGHT, sizeof(uint16_t));
+    assert(ui && fb);
+    ui_renderer_init(ui);
+
+    ui_view_state_t view;
+    memset(&view, 0, sizeof(view));
+    snprintf(view.agent, sizeof(view.agent), "PULSEKEY");
+    view.state = PK_STATE_IDLE;
+    view.bpm = 62;
+    view.amp = 0.65f;
+    view.color = (pk_rgb8_t){0x38, 0xBD, 0xF8};
+    snprintf(view.msg, sizeof(view.msg), "STANDBY - 62 BPM");
+    view.online = false;
+
+    int y0 = -1, y1 = -1;
+    // Frame 1: full screen dirty (0..172)
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 16, &y0, &y1);
+    assert(y0 == 0 && y1 == LCD_HEIGHT);
+
+    // Frame 2: steady-state ECG -> only scope band dirty (24..128)
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 32, &y0, &y1);
+    assert(y0 == UI_SCOPE_Y && y1 == UI_SCOPE_Y + UI_SCOPE_H);
+
+    // Frame 3: enter Gate -> full screen dirty (0..172)
+    view.gate_active = true;
+    snprintf(view.gate_id, sizeof(view.gate_id), "req_001");
+    snprintf(view.gate_agent, sizeof(view.gate_agent), "Codex");
+    snprintf(view.gate_rule, sizeof(view.gate_rule), "force_push");
+    snprintf(view.gate_cmd, sizeof(view.gate_cmd), "git push --force origin main");
+    view.gate_remaining_ms = 29500;
+    view.gate_hold_progress = 0.5f;
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 48, &y0, &y1);
+    assert(y0 == 0 && y1 == LCD_HEIGHT);
+
+    // Frame 4: exit Gate -> full screen restored (0..172)
+    view.gate_active = false;
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 64, &y0, &y1);
+    assert(y0 == 0 && y1 == LCD_HEIGHT);
+
+    free(fb);
+    free(ui);
+}
+
+int main(void)
+{
+    test_protocol_pulse_and_clamping();
+    test_protocol_gate_cfg_ping_and_rejects();
+    test_ecg_waveform_and_phosphor_engine();
+    test_button_and_gate_safety_sm();
+    test_ui_renderer_dirty_bands_and_gate();
+    printf("ALL C FIRMWARE UNIT TESTS PASSED\n");
+    return 0;
+}

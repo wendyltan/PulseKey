@@ -1,0 +1,88 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "protocol.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ECG_SCOPE_W     320
+#define ECG_SCOPE_H     104
+#define ECG_BASELINE_Y  68
+
+typedef struct {
+    float phase;            // 0..1 cardiac cycle phase
+    float sweep_x;          // 0..320 horizontal beam cursor
+    int prev_px;
+    int prev_py;
+    bool has_prev;
+    float r_flash;          // 0..1 decaying R-wave flash for LED & peak bloom
+    float smoothed_bpm;
+    float smoothed_amp;
+    pk_rgb8_t lut_color;
+    uint16_t phosphor_lut[256];
+    uint16_t grid_bg;
+    uint16_t grid_minor;
+    uint16_t grid_major;
+    uint8_t trail[ECG_SCOPE_W * ECG_SCOPE_H];
+} ecg_engine_t;
+
+/**
+ * @brief Convert 8-bit RGB to native 16-bit RGB565.
+ */
+static inline uint16_t pk_rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+/**
+ * @brief Blend two RGB565 colors with alpha in 0..255.
+ */
+uint16_t pk_blend_rgb565(uint16_t bg, uint16_t fg, uint8_t alpha);
+
+/**
+ * @brief Pure physiological P-QRS-T cardiac waveform evaluator.
+ * @param phase Normalized beat phase in [0.0, 1.0)
+ * @param amp   Amplitude multiplier (0.1 .. 1.0)
+ * @param state Agent state affecting wave shape (frozen flattens, error adds jitter)
+ * @return Normalized deflection roughly in [-0.35, +1.05]
+ */
+float ecg_sample_pqrst(float phase, float amp, pk_agent_state_t state);
+
+/**
+ * @brief Initialize ECG phosphor engine with default 62 BPM ice-blue standby palette.
+ */
+void ecg_engine_init(ecg_engine_t *eng);
+
+/**
+ * @brief Rebuild 256-entry phosphor color LUT if primary color changed.
+ */
+void ecg_engine_set_color(ecg_engine_t *eng, pk_rgb8_t color);
+
+/**
+ * @brief Advance ECG phase, sweep beam, phosphor decay, and return current beam coordinates.
+ */
+void ecg_engine_step(ecg_engine_t *eng,
+                     float dt_sec,
+                     uint16_t target_bpm,
+                     float target_amp,
+                     pk_agent_state_t state,
+                     pk_rgb8_t color,
+                     int *out_head_x,
+                     int *out_head_y);
+
+/**
+ * @brief Composite 320x104 phosphor trail + oscilloscope grid + glowing beam head
+ * into `dst` (stride = 320 pixels, native RGB565).
+ */
+void ecg_engine_composite(const ecg_engine_t *eng,
+                          uint16_t *dst,
+                          int head_x,
+                          int head_y,
+                          pk_rgb8_t color);
+
+#ifdef __cplusplus
+}
+#endif

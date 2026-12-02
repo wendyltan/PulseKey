@@ -1,0 +1,24 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "protocol.c"
+        "ecg_synth.c"
+        "font_bitmap.c"
+        "display_driver.c"
+        "rgb_led.c"
+        "led_strip_encoder.c"
+        "button_input.c"
+        "ui_renderer.c"
+        "cdc_transport.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        esp_lcd
+        esp_driver_spi
+        esp_driver_gpio
+        esp_driver_ledc
+        esp_driver_rmt
+        esp_driver_usb_serial_jtag
+        esp_timer
+        esp_hw_support
+)
