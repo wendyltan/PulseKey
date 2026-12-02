@@ -48,7 +48,7 @@ static void apply_standby_defaults(ui_view_state_t *v)
 {
     snprintf(v->agent, sizeof(v->agent), "PULSEKEY");
     v->state = PK_STATE_IDLE;
-    v->bpm = 62;
+    v->bpm = STANDBY_BPM;
     v->amp = 0.65f;
     v->color = (pk_rgb8_t){0x38, 0xBD, 0xF8}; // Ice blue
     memset(v->dots, 0, sizeof(v->dots));
@@ -221,7 +221,7 @@ static void render_task(void *arg)
     uint32_t last_gate_gen = 0;
 
     TickType_t last_wake = xTaskGetTickCount();
-    const TickType_t period_ticks = pdMS_TO_TICKS(FRAME_PERIOD_MS);
+    unsigned tick_remainder = 0;
 
     while (1) {
         uint64_t now_us = (uint64_t)esp_timer_get_time();
@@ -238,7 +238,7 @@ static void render_task(void *arg)
 
         xSemaphoreTake(s_app.lock, portMAX_DELAY);
 
-        // Revert cleanly to 62 BPM ice-blue standby if host telemetry stops & reset handshake
+        // Revert to resting standby if host telemetry stops and reset the handshake.
         if (pk_session_sm_check_timeout(&s_app.session, now_ms, HOST_TELEMETRY_TIMEOUT_MS)) {
             apply_standby_defaults(&s_app.view);
         }
@@ -305,24 +305,25 @@ static void render_task(void *arg)
         }
 
         uint16_t *fb = display_get_back_buffer();
-        int y0 = 0, y1 = LCD_HEIGHT;
-        ui_renderer_render(ui, fb, &view_copy, dt_sec, now_ms, &y0, &y1);
-        display_present_rows(y0, y1);
+        display_region_t dirty[UI_MAX_DIRTY_REGIONS];
+        size_t dirty_count = ui_renderer_render(ui, fb, &view_copy, dt_sec, now_ms, dirty);
+        display_present(dirty, dirty_count);
 
         rgb_led_update(rgb_en, view_copy.gate_active, view_copy.state,
                        ui->rgb_color, ui->rgb_flash, now_ms);
 
-        frames_in_window++;
         if (now_ms - fps_window_start_ms >= 1000) {
-            uint16_t fps = (uint16_t)((frames_in_window * 1000U) / (now_ms - fps_window_start_ms));
+            uint32_t window_ms = now_ms - fps_window_start_ms;
+            uint16_t fps = (uint16_t)((frames_in_window * 1000U + window_ms / 2) / window_ms);
             frames_in_window = 0;
             fps_window_start_ms = now_ms;
             xSemaphoreTake(s_app.lock, portMAX_DELAY);
             s_app.measured_fps = fps;
             xSemaphoreGive(s_app.lock);
         }
+        frames_in_window++;
 
-        vTaskDelayUntil(&last_wake, period_ticks);
+        vTaskDelayUntil(&last_wake, frame_period_ticks(configTICK_RATE_HZ, &tick_remainder));
     }
 }
 

@@ -67,48 +67,31 @@ static const struct {
     [PK_STATE_FROZEN]  = {"FRZ",  {125, 132, 144}},
 };
 
+enum {
+    SIDEBAR_W = LCD_WIDTH - UI_SIDEBAR_X,
+    READOUT_CENTER = UI_SIDEBAR_X + SIDEBAR_W / 2,
+    FIELD_X = UI_SIDEBAR_X + 6,
+    FIELD_W = SIDEBAR_W - 12,
+};
+
+static const display_region_t scope_region = {0, UI_SCOPE_Y, UI_SCOPE_W, UI_SCOPE_H};
+static const display_region_t bpm_region = {FIELD_X, 17, FIELD_W, 49};
+static const display_region_t mode_region = {FIELD_X, 71, FIELD_W, 41};
+static const display_region_t dots_region = {FIELD_X, 120, FIELD_W, 36};
+static const display_region_t status_region = {0, UI_STATUS_Y, UI_SCOPE_W, LCD_HEIGHT - UI_STATUS_Y};
+static const display_region_t gate_hold_region = {12, 126, 296, 34};
+
 static const char *status_summary(const char *msg)
 {
     for (size_t i = 0; i < sizeof(status_styles) / sizeof(status_styles[0]); i++) {
         const char *label = status_styles[i].label;
         size_t len = strlen(label);
-        if (strncmp(msg, label, len) == 0 && msg[len] == ':' && msg[len + 1] == ' ') {
-            return msg + len + 2;
+        if (strncmp(msg, label, len) == 0 && msg[len] == ':') {
+            msg += len + 1;
+            return msg + strspn(msg, " \t");
         }
     }
     return msg;
-}
-
-static void render_top_bar(uint16_t *fb, const ui_view_state_t *view)
-{
-    uint16_t bar_bg = pk_rgb565(4, 6, 9);
-    uint16_t border = pk_rgb565(16, 26, 34);
-    uint16_t title_c = view->online ? pk_rgb565(241, 245, 249) : pk_rgb565(125, 211, 252);
-
-    fill_rect(fb, 0, UI_TOP_BAR_Y, LCD_WIDTH, UI_TOP_BAR_H - 1, bar_bg);
-    fill_rect(fb, 0, UI_TOP_BAR_H - 1, LCD_WIDTH, 1, border);
-
-    // Top-left: dominant Agent name (scale=2 -> 10x14, pitch 11, fits 16 chars in 176px)
-    const char *agent = view->agent[0] ? view->agent : "PulseKey";
-    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, 8, 5, agent, title_c, 2, 1);
-
-    // Top-right: 6 parallel harness status dots
-    const int start_x = 234;
-    const int step_x = 14;
-    const int cy = 11;
-    uint16_t ring_c = pk_rgb565(30, 50, 68);
-    for (int i = 0; i < PK_MAX_DOTS; i++) {
-        int cx = start_x + i * step_x;
-        uint8_t ds = view->dots[i];
-        uint16_t c = dot_color_for_state(ds);
-        if (ds == PK_DOT_OFF) {
-            draw_filled_circle(fb, cx, cy, 4, ring_c);
-            draw_filled_circle(fb, cx, cy, 2, c);
-        } else {
-            draw_filled_circle(fb, cx, cy, 5, pk_blend_rgb565(bar_bg, c, 90));
-            draw_filled_circle(fb, cx, cy, 4, c);
-        }
-    }
 }
 
 static void draw_capsule(uint16_t *fb, int left, int right, int cy, int radius, uint16_t color)
@@ -118,51 +101,62 @@ static void draw_capsule(uint16_t *fb, int left, int right, int cy, int radius, 
     draw_filled_circle(fb, right, cy, radius, color);
 }
 
-static void render_bottom_bar(uint16_t *fb, const ui_view_state_t *view)
+static void render_readout(uint16_t *fb, uint16_t bpm, uint16_t color)
 {
-    uint16_t bar_bg = pk_rgb565(4, 6, 9);
-    fill_rect(fb, 0, UI_BOT_BAR_Y, LCD_WIDTH, 1, pk_rgb565(16, 26, 34));
-    fill_rect(fb, 0, UI_BOT_BAR_Y + 1, LCD_WIDTH, UI_BOT_BAR_H - 1, bar_bg);
+    fill_rect(fb, bpm_region.x, bpm_region.y, bpm_region.w, bpm_region.h, pk_rgb565(8, 12, 16));
+    font_draw_number7(fb, LCD_WIDTH, LCD_HEIGHT, READOUT_CENTER, 17, bpm, color);
+    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, READOUT_CENTER - 8, 59, "BPM", color, 1, 1);
+}
 
-    unsigned state = (unsigned)view->state;
-    if (state >= sizeof(status_styles) / sizeof(status_styles[0])) state = PK_STATE_IDLE;
+static void render_mode(uint16_t *fb, const ui_view_state_t *view, unsigned state)
+{
+    uint16_t bg = pk_rgb565(8, 12, 16);
+    fill_rect(fb, mode_region.x, mode_region.y, mode_region.w, mode_region.h, bg);
     const char *label = status_styles[state].label;
     pk_rgb8_t tint = status_styles[state].accent;
     uint16_t accent = pk_rgb565(tint.r, tint.g, tint.b);
-    const int cy = UI_BOT_BAR_Y + UI_BOT_BAR_H / 2;
-    const int badge_left = 19, badge_right = 52;
-    draw_capsule(fb, badge_left, badge_right, cy, 11, pk_blend_rgb565(bar_bg, accent, 110));
-    draw_capsule(fb, badge_left, badge_right, cy, 10, pk_blend_rgb565(bar_bg, accent, 38));
-    int label_x = (badge_left + badge_right + 1 - font_measure_text(label, 2, 1)) / 2;
-    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, label_x, cy - 7, label, accent, 2, 1);
+    const int cy = 83;
+    draw_capsule(fb, READOUT_CENTER - 16, READOUT_CENTER + 16, cy, 10, pk_blend_rgb565(bg, accent, 110));
+    draw_capsule(fb, READOUT_CENTER - 16, READOUT_CENTER + 16, cy, 9, pk_blend_rgb565(bg, accent, 35));
+    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, READOUT_CENTER - font_measure_text(label, 2, 1) / 2,
+                   cy - 7, label, accent, 2, 1);
 
-    char bpm[6];
-    snprintf(bpm, sizeof(bpm), "%u", (unsigned)view->bpm);
-    int bpm_width = font_measure_text(bpm, 3, 2);
-    const int bpm_edge = LCD_WIDTH - 8;
-    int reserve = font_measure_text("180", 3, 2);
-    if (bpm_width > reserve) reserve = bpm_width;
-    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, bpm_edge - bpm_width, cy - 10, bpm, accent, 3, 2);
-
-    const int summary_x = 76;
-    int available = bpm_edge - reserve - 12 - summary_x;
-    const char *msg = status_summary(view->msg);
-    int scale = font_measure_text(msg, 2, 1) <= available ? 2 : 1;
-    int gap = scale == 2 ? 1 : 2;
-    char clipped[PK_MAX_MSG_LEN + 1];
-    if (font_measure_text(msg, scale, gap) > available) {
-        size_t fit = (size_t)(available + gap) / (5 * scale + gap);
-        memcpy(clipped, msg, fit - 3);
-        memcpy(clipped + fit - 3, "...", 4);
-        msg = clipped;
-    }
-    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, summary_x, cy - (7 * scale) / 2,
-                   msg, pk_rgb565(203, 213, 225), scale, gap);
+    const char *agent = view->agent[0] ? view->agent : "PulseKey";
+    int width = font_measure_text(agent, 1, 1);
+    if (width > 59) width = 59;
+    uint16_t text = view->online ? pk_rgb565(203, 213, 225) : pk_rgb565(113, 151, 170);
+    font_draw_text_fit(fb, LCD_WIDTH, LCD_HEIGHT, READOUT_CENTER - width / 2, 103, agent, text, 1, 1, width);
 }
 
-static void render_gate_overlay(uint16_t *fb, const ui_view_state_t *view, uint32_t now_ms)
+static void render_dots(uint16_t *fb, const uint8_t dots[PK_MAX_DOTS])
 {
-    bool pulse_hi = ((now_ms / 140) % 2) == 0;
+    uint16_t bg = pk_rgb565(8, 12, 16);
+    fill_rect(fb, dots_region.x, dots_region.y, dots_region.w, dots_region.h, bg);
+    for (int i = 0; i < PK_MAX_DOTS; i++) {
+        int cx = READOUT_CENTER + (i % 3 - 1) * 18;
+        int cy = 128 + i / 3 * 19;
+        uint16_t color = dot_color_for_state(dots[i]);
+        uint16_t rim = dots[i] == PK_DOT_OFF ? pk_rgb565(23, 39, 49) : pk_blend_rgb565(bg, color, 82);
+        draw_filled_circle(fb, cx, cy, 5, rim);
+        draw_filled_circle(fb, cx, cy, dots[i] == PK_DOT_OFF ? 2 : 3, color);
+    }
+}
+
+static void render_status(uint16_t *fb, const ui_view_state_t *view)
+{
+    uint16_t border = pk_rgb565(14, 37, 45);
+    fill_rect(fb, 0, UI_STATUS_Y, UI_SCOPE_W, LCD_HEIGHT - UI_STATUS_Y, 0);
+    fill_rect(fb, 0, UI_STATUS_Y, UI_SCOPE_W, 1, border);
+    fill_rect(fb, 82, UI_STATUS_Y + 7, 1, 9, border);
+    const char *agent = view->agent[0] ? view->agent : "PulseKey";
+    const int y = UI_STATUS_Y + 8;
+    font_draw_text_fit(fb, LCD_WIDTH, LCD_HEIGHT, 8, y, agent, pk_rgb565(126, 172, 188), 1, 1, 69);
+    font_draw_text_fit(fb, LCD_WIDTH, LCD_HEIGHT, 90, y, status_summary(view->msg),
+                       pk_rgb565(203, 213, 225), 1, 1, UI_SCOPE_W - 98);
+}
+
+static void render_gate_overlay(uint16_t *fb, const ui_view_state_t *view, bool pulse_hi, uint32_t secs)
+{
     uint16_t bg = pk_rgb565(24, 4, 8);
     uint16_t banner = pk_rgb565(185, 28, 28);
     uint16_t frame_c = pulse_hi ? pk_rgb565(239, 68, 68) : pk_rgb565(153, 27, 27);
@@ -180,7 +174,6 @@ static void render_gate_overlay(uint16_t *fb, const ui_view_state_t *view, uint3
                    view->gate_agent[0] ? view->gate_agent : "Agent", cmd_c, 2, 1);
 
     char timer_buf[12];
-    uint32_t secs = (view->gate_remaining_ms + 999U) / 1000U;
     snprintf(timer_buf, sizeof(timer_buf), "%lus", (unsigned long)secs);
     int tw = font_measure_text(timer_buf, 2, 1);
     font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, LCD_WIDTH - 8 - tw, 7, timer_buf, white, 2, 1);
@@ -228,11 +221,10 @@ static void render_gate_overlay(uint16_t *fb, const ui_view_state_t *view, uint3
         offset += take + (line_break ? 1 : 0);
     }
 
-    // Bottom real-time hold progress bar (y=126..162)
-    const int bar_x = 12;
-    const int bar_y = 126;
-    const int bar_w = 296;
-    const int bar_h = 34;
+    const int bar_x = gate_hold_region.x;
+    const int bar_y = gate_hold_region.y;
+    const int bar_w = gate_hold_region.w;
+    const int bar_h = gate_hold_region.h;
     uint16_t track_bg = pk_rgb565(45, 10, 16);
     uint16_t bar_border = pk_rgb565(248, 113, 113);
 
@@ -255,12 +247,45 @@ static void render_gate_overlay(uint16_t *fb, const ui_view_state_t *view, uint3
     font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, px, py, prompt, white, 2, 1);
 }
 
+static size_t render_gate(ui_renderer_t *ui, uint16_t *fb, const ui_view_state_t *view,
+                          uint32_t now_ms, display_region_t dirty[UI_MAX_DIRTY_REGIONS])
+{
+    bool pulse = ((now_ms / 140U) % 2U) == 0;
+    uint32_t seconds = (view->gate_remaining_ms + 999U) / 1000U;
+    size_t count = 0;
+    if (!ui->gate_shown || strcmp(ui->last_gate_agent, view->gate_agent) != 0 ||
+        strcmp(ui->last_gate_rule, view->gate_rule) != 0 || strcmp(ui->last_gate_cmd, view->gate_cmd) != 0) {
+        dirty[count++] = (display_region_t){0, 0, LCD_WIDTH, LCD_HEIGHT};
+        memcpy(ui->last_gate_agent, view->gate_agent, sizeof(ui->last_gate_agent));
+        memcpy(ui->last_gate_rule, view->gate_rule, sizeof(ui->last_gate_rule));
+        memcpy(ui->last_gate_cmd, view->gate_cmd, sizeof(ui->last_gate_cmd));
+    } else {
+        bool blink = pulse != ui->last_gate_pulse;
+        bool timer = seconds != ui->last_gate_seconds;
+        if (blink || timer) dirty[count++] = (display_region_t){0, 0, LCD_WIDTH, timer ? 26 : 2};
+        if (blink) {
+            dirty[count++] = (display_region_t){0, 2, 2, LCD_HEIGHT - 4};
+            dirty[count++] = (display_region_t){LCD_WIDTH - 2, 2, 2, LCD_HEIGHT - 4};
+            dirty[count++] = (display_region_t){0, LCD_HEIGHT - 2, LCD_WIDTH, 2};
+        }
+        if (view->gate_hold_progress != ui->last_gate_progress) {
+            dirty[count++] = gate_hold_region;
+        }
+    }
+    if (count > 0) render_gate_overlay(fb, view, pulse, seconds);
+    ui->last_gate_pulse = pulse;
+    ui->last_gate_seconds = seconds;
+    ui->last_gate_progress = view->gate_hold_progress;
+    ui->gate_shown = true;
+    ui->redraw_all = true;
+    return count;
+}
+
 void ui_renderer_init(ui_renderer_t *ui)
 {
     if (!ui) return;
     memset(ui, 0, sizeof(*ui));
-    ui->top_dirty = true;
-    ui->bot_dirty = true;
+    ui->redraw_all = true;
 }
 
 static void render_scope(ui_renderer_t *ui, uint16_t *fb, const ui_view_state_t *view,
@@ -269,10 +294,10 @@ static void render_scope(ui_renderer_t *ui, uint16_t *fb, const ui_view_state_t 
     unsigned count = view->lane_count;
     if (count > PK_MAX_LANES) count = PK_MAX_LANES;
     unsigned tracks = count ? count : 1;
-    int height = ECG_SCOPE_H / (int)tracks;
-    int spacing = tracks == 3 ? 1 : 0;
     int32_t elapsed_ms = (int32_t)(now_ms - view->ecg_received_ms);
-    uint32_t clock_ms = (view->ecg_ms + (elapsed_ms > 0 ? (uint32_t)elapsed_ms : 0)) % PK_ECG_CLOCK_PERIOD_MS;
+    uint32_t clock_ms = view->has_ecg_ms
+        ? (view->ecg_ms + (elapsed_ms > 0 ? (uint32_t)elapsed_ms : 0)) % PK_ECG_CLOCK_PERIOD_MS
+        : now_ms;
     bool reset_tracks = ui->active_tracks != tracks || ui->used_host_clock != view->has_ecg_ms;
     ui->active_tracks = (uint8_t)tracks;
     ui->used_host_clock = view->has_ecg_ms;
@@ -283,26 +308,37 @@ static void render_scope(ui_renderer_t *ui, uint16_t *fb, const ui_view_state_t 
     };
     for (unsigned i = 0; i < tracks; i++) {
         const pk_pulse_lane_t *lane = count ? &view->lanes[i] : &legacy;
-        int offset = (int)i * (height + spacing);
+        int offset = (int)i * (UI_SCOPE_H + 1) / (int)tracks;
+        int next = (int)(i + 1) * (UI_SCOPE_H + 1) / (int)tracks;
+        int height = next - offset - 1;
+        int y = UI_SCOPE_Y + offset;
         ecg_engine_t *engine = &ui->ecg[i];
         if (reset_tracks || strcmp(ui->lane_tags[i], lane->tag) != 0) {
             ecg_engine_init(engine, &ui->phosphor[offset * ECG_SCOPE_W], height);
             engine->phase = (float)i / 3.0f;
             memcpy(ui->lane_tags[i], lane->tag, sizeof(lane->tag));
         }
+
         int head_x, head_y;
         uint16_t phase_offset = view->phase_count == tracks ? view->phase[i] : (uint16_t)(i * 20000U);
         ecg_engine_step(engine, dt_sec, lane->bpm, lane->amp, lane->state, lane->color,
                         view->has_ecg_ms, clock_ms, phase_offset, &head_x, &head_y);
-        ecg_engine_composite(engine, &fb[(UI_SCOPE_Y + offset) * LCD_WIDTH],
-                             head_x, head_y, tracks < 3);
-        if (tracks > 1) {
+        ecg_engine_composite(engine, &fb[y * LCD_WIDTH], LCD_WIDTH, head_x);
+
+        if (tracks > 1 && lane->tag[0]) {
+            // A fixed instrument label sits above the phosphor and blanking layers.
             uint16_t color = pk_rgb565(lane->color.r, lane->color.g, lane->color.b);
-            int y = UI_SCOPE_Y + offset + 2;
-            int width = font_measure_text(lane->tag, 1, 1);
-            fill_rect(fb, 4, y, width + 8, 11, pk_blend_rgb565(engine->grid_bg, color, 36));
-            fill_rect(fb, 4, y, 2, 11, color);
-            font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, 9, y + 2, lane->tag, color, 1, 1);
+            int width = font_measure_text(lane->tag, 1, 1) + 8;
+            fill_rect(fb, 5, y + 3, width, 11, pk_blend_rgb565(0, color, 40));
+            fill_rect(fb, 5, y + 3, 2, 11, color);
+            font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, 10, y + 5, lane->tag, color, 1, 1);
+        }
+        ecg_engine_draw_head(engine, &fb[y * LCD_WIDTH], LCD_WIDTH, head_x, head_y);
+        if (i + 1 < tracks) {
+            fill_rect(fb, 0, y + height, UI_SCOPE_W, 1, 0);
+            for (int x = 0; x < UI_SCOPE_W; x += 8) {
+                fill_rect(fb, x, y + height, 4, 1, pk_rgb565(14, 37, 45));
+            }
         }
         // All flashes share a decay rate, so the strongest pulse is the latest peak.
         if (engine->r_flash > ui->rgb_flash) {
@@ -310,76 +346,71 @@ static void render_scope(ui_renderer_t *ui, uint16_t *fb, const ui_view_state_t 
             ui->rgb_color = lane->color;
         }
     }
-    for (unsigned i = 1; i < tracks; i++) {
-        int y = UI_SCOPE_Y + (int)i * (height + spacing) - spacing;
-        fill_rect(fb, 0, y, LCD_WIDTH, 1, pk_rgb565(0, 0, 0));
-        for (int x = 0; x < LCD_WIDTH; x += 7) {
-            fill_rect(fb, x, y, 3, 1, pk_rgb565(16, 26, 34));
-        }
-    }
 }
 
-void ui_renderer_render(ui_renderer_t *ui,
-                        uint16_t *fb,
-                        const ui_view_state_t *view,
-                        float dt_sec,
-                        uint32_t now_ms,
-                        int *out_y0,
-                        int *out_y1)
+size_t ui_renderer_render(ui_renderer_t *ui,
+                          uint16_t *fb,
+                          const ui_view_state_t *view,
+                          float dt_sec,
+                          uint32_t now_ms,
+                          display_region_t dirty[UI_MAX_DIRTY_REGIONS])
 {
-    if (!ui || !fb || !view) return;
-
+    if (!ui || !fb || !view || !dirty) return 0;
+    const display_region_t full = {0, 0, LCD_WIDTH, LCD_HEIGHT};
     if (view->gate_active) {
-        render_gate_overlay(fb, view, now_ms);
-        ui->prev_gate_active = true;
-        ui->top_dirty = true;
-        ui->bot_dirty = true;
-        if (out_y0) *out_y0 = 0;
-        if (out_y1) *out_y1 = LCD_HEIGHT;
-        return;
+        return render_gate(ui, fb, view, now_ms, dirty);
     }
+    ui->gate_shown = false;
 
-    if (ui->prev_gate_active) {
-        ui->prev_gate_active = false;
-        ui->top_dirty = true;
-        ui->bot_dirty = true;
-    }
-
-    if (strcmp(ui->last_agent, view->agent) != 0 ||
-        memcmp(ui->last_dots, view->dots, sizeof(ui->last_dots)) != 0 ||
-        ui->last_online != view->online) {
-        ui->top_dirty = true;
-        memcpy(ui->last_agent, view->agent, sizeof(ui->last_agent));
-        memcpy(ui->last_dots, view->dots, sizeof(ui->last_dots));
-    }
-
-    if (strcmp(ui->last_msg, view->msg) != 0 ||
-        ui->last_state != view->state ||
-        ui->last_bpm != view->bpm) {
-        ui->bot_dirty = true;
-        memcpy(ui->last_msg, view->msg, sizeof(ui->last_msg));
-    }
-    ui->last_bpm = view->bpm;
-    ui->last_state = view->state;
-    ui->last_online = view->online;
-
-    int y0 = UI_SCOPE_Y;
-    int y1 = UI_SCOPE_Y + UI_SCOPE_H;
-
-    if (ui->top_dirty) {
-        render_top_bar(fb, view);
-        y0 = 0;
-        ui->top_dirty = false;
+    if (ui->redraw_all) {
+        uint16_t border = pk_rgb565(14, 37, 45);
+        fill_rect(fb, 0, 0, UI_SCOPE_W, UI_SCOPE_Y, 0);
+        fill_rect(fb, 3, 0, 7, 1, border);
+        fill_rect(fb, UI_SCOPE_W / 2 - 1, 0, 3, 1, border);
+        fill_rect(fb, UI_SCOPE_W - 10, 0, 7, 1, border);
+        fill_rect(fb, UI_SIDEBAR_X, 0, SIDEBAR_W, LCD_HEIGHT, pk_rgb565(8, 12, 16));
+        fill_rect(fb, UI_SIDEBAR_X, 0, 1, LCD_HEIGHT, border);
+        fill_rect(fb, FIELD_X, 68, FIELD_W, 1, border);
+        fill_rect(fb, FIELD_X, 115, FIELD_W, 1, border);
     }
 
     render_scope(ui, fb, view, dt_sec, now_ms);
+    size_t count = 0;
+    dirty[count++] = scope_region;
 
-    if (ui->bot_dirty) {
-        render_bottom_bar(fb, view);
-        y1 = LCD_HEIGHT;
-        ui->bot_dirty = false;
+    unsigned state = (unsigned)view->state;
+    if (state >= sizeof(status_styles) / sizeof(status_styles[0])) state = PK_STATE_IDLE;
+    pk_rgb8_t tint = state == PK_STATE_RUNNING || state == PK_STATE_IDLE ? view->color : status_styles[state].accent;
+    if (!(tint.r || tint.g || tint.b)) tint = status_styles[state].accent;
+    uint16_t color = pk_rgb565(tint.r, tint.g, tint.b);
+    bool agent_changed = strcmp(ui->last_agent, view->agent) != 0;
+    if (ui->redraw_all || ui->last_bpm != view->bpm || ui->last_readout_color != color) {
+        render_readout(fb, view->bpm, color);
+        dirty[count++] = bpm_region;
+        ui->last_bpm = view->bpm;
+        ui->last_readout_color = color;
     }
-
-    if (out_y0) *out_y0 = y0;
-    if (out_y1) *out_y1 = y1;
+    if (ui->redraw_all || agent_changed || ui->last_state != view->state || ui->last_online != view->online) {
+        render_mode(fb, view, state);
+        dirty[count++] = mode_region;
+        ui->last_state = view->state;
+        ui->last_online = view->online;
+    }
+    if (ui->redraw_all || memcmp(ui->last_dots, view->dots, sizeof(ui->last_dots)) != 0) {
+        render_dots(fb, view->dots);
+        dirty[count++] = dots_region;
+        memcpy(ui->last_dots, view->dots, sizeof(ui->last_dots));
+    }
+    if (ui->redraw_all || agent_changed || strcmp(ui->last_msg, view->msg) != 0) {
+        render_status(fb, view);
+        dirty[count++] = status_region;
+        memcpy(ui->last_msg, view->msg, sizeof(ui->last_msg));
+    }
+    memcpy(ui->last_agent, view->agent, sizeof(ui->last_agent));
+    if (ui->redraw_all) {
+        ui->redraw_all = false;
+        dirty[0] = full;
+        return 1;
+    }
+    return count;
 }

@@ -170,6 +170,7 @@ static void test_protocol_gate_cfg_ping_and_rejects(void)
 
 static void test_ecg_waveform_and_phosphor_engine(void)
 {
+    assert(ECG_SCOPE_W == 244 && ECG_SCOPE_H == 148);
     float p_wave = ecg_sample_pqrst(0.150f, 1.0f, PK_STATE_RUNNING);
     float q_dip  = ecg_sample_pqrst(0.262f, 1.0f, PK_STATE_RUNNING);
     float r_peak = ecg_sample_pqrst(0.295f, 1.0f, PK_STATE_RUNNING);
@@ -207,21 +208,90 @@ static void test_ecg_waveform_and_phosphor_engine(void)
     assert(hx >= 0 && hx < ECG_SCOPE_W);
     assert(hy >= 0 && hy < ECG_SCOPE_H);
 
-    ecg_engine_composite(eng, scope_buf, hx, hy, true);
+    ecg_engine_composite(eng, scope_buf, ECG_SCOPE_W, hx);
+    ecg_engine_draw_head(eng, scope_buf, ECG_SCOPE_W, hx, hy);
     assert(scope_buf[hy * ECG_SCOPE_W + hx] == 0xFFFF);
-    assert(scope_buf[hy * ECG_SCOPE_W + hx + 2] == pk_rgb565(emerald.r, emerald.g, emerald.b));
-    assert(scope_buf[0] == pk_rgb565(12, 22, 28));
-    assert(scope_buf[8 * ECG_SCOPE_W + 1] == pk_rgb565(6, 12, 16));
-    assert(scope_buf[ECG_SCOPE_W + 1] == pk_rgb565(0, 0, 0));
-    assert(eng->phosphor_lut[0] == pk_rgb565(0, 0, 0));
-    ecg_engine_composite(eng, scope_buf, 0, 0, true);
+    for (int y = 0; y < ECG_SCOPE_H; y++) {
+        for (int d = 1; d <= ECG_ERASE_W; d++) {
+            assert(scope_buf[y * ECG_SCOPE_W + (hx + d) % ECG_SCOPE_W] == 0);
+        }
+    }
+
+    memset(trail, 0, ECG_SCOPE_W * ECG_SCOPE_H);
+    trail[16 * ECG_SCOPE_W + 100] = trail[17 * ECG_SCOPE_W + 100] = 192;
+    ecg_engine_composite(eng, scope_buf, ECG_SCOPE_W, 30);
+    ecg_engine_draw_head(eng, scope_buf, ECG_SCOPE_W, 30, 20);
+    assert(scope_buf[20 * ECG_SCOPE_W + 30] == 0xFFFF);
+    assert(scope_buf[20 * ECG_SCOPE_W + 28] == pk_rgb565(emerald.r, emerald.g, emerald.b));
+    assert(scope_buf[ECG_SCOPE_W + 3] != 0 && scope_buf[ECG_SCOPE_W + 20] == 0);
+    assert(scope_buf[20 * ECG_SCOPE_W + 1] == 0);
+    assert(scope_buf[20 * ECG_SCOPE_W + ECG_SCOPE_W / 2] != 0);
+    assert(scope_buf[ECG_SCOPE_H / 2 * ECG_SCOPE_W + 80] != 0);
+    assert(scope_buf[(ECG_SCOPE_H / 2 + 1) * ECG_SCOPE_W + 82] != 0);
+    assert(scope_buf[16 * ECG_SCOPE_W + 100] == pk_rgb565(16, 185, 129));
+    assert(scope_buf[17 * ECG_SCOPE_W + 100] == pk_rgb565(14, 167, 116));
+    ecg_engine_composite(eng, scope_buf, ECG_SCOPE_W, 0);
+    ecg_engine_draw_head(eng, scope_buf, ECG_SCOPE_W, 0, 0);
     assert(scope_buf[0] == 0xFFFF);
-    ecg_engine_composite(eng, scope_buf, ECG_SCOPE_W - 1, ECG_SCOPE_H - 1, true);
+    ecg_engine_composite(eng, scope_buf, ECG_SCOPE_W, ECG_SCOPE_W - 1);
+    ecg_engine_draw_head(eng, scope_buf, ECG_SCOPE_W, ECG_SCOPE_W - 1, ECG_SCOPE_H - 1);
     assert(scope_buf[ECG_SCOPE_W * ECG_SCOPE_H - 1] == 0xFFFF);
+    for (int y = 0; y < ECG_SCOPE_H; y++) {
+        for (int x = 0; x < ECG_ERASE_W; x++) assert(scope_buf[y * ECG_SCOPE_W + x] == 0);
+    }
+
+    // A host clock jump must erase ahead of the new cursor, including at the edge.
+    memset(trail, 192, ECG_SCOPE_W * ECG_SCOPE_H);
+    ecg_engine_step(eng, 1.0f / 60.0f, 90, 1.0f, PK_STATE_RUNNING, emerald, true, 3300, 0, &hx, &hy);
+    assert(hx > ECG_SCOPE_W - ECG_ERASE_W && hx < ECG_SCOPE_W);
+    for (int y = 0; y < ECG_SCOPE_H; y++) {
+        for (int d = 1; d <= ECG_ERASE_W; d++) assert(trail[y * ECG_SCOPE_W + (hx + d) % ECG_SCOPE_W] == 0);
+    }
+    assert(trail[29] != 0);
+
+    // The upstroke covers the intervening rows with fractional edge coverage.
+    ecg_engine_init(eng, trail, ECG_SCOPE_H);
+    int prev_x, prev_y;
+    ecg_engine_step(eng, 1.0f / 60.0f, 180, 1.0f, PK_STATE_RUNNING, emerald, true, 83, 0, &prev_x, &prev_y);
+    ecg_engine_step(eng, 1.0f / 60.0f, 180, 1.0f, PK_STATE_RUNNING, emerald, true, 98, 0, &hx, &hy);
+    assert(hx == prev_x + 1 && prev_y - hy > 40);
+    int mid = (hy + prev_y) / 2;
+    assert(trail[mid * ECG_SCOPE_W + prev_x] > 0 && trail[mid * ECG_SCOPE_W + hx] > 0);
 
     free(scope_buf);
     free(trail);
     free(eng);
+}
+
+static void test_physiological_variation(void)
+{
+    float base_peak = ecg_sample_pqrst(0.295f, 1.0f, PK_STATE_RUNNING);
+    float lo = base_peak, hi = base_peak;
+    for (uint32_t beat = 0; beat < 128; beat++) {
+        float peak = ecg_sample_physiological(0.295f, 1.0f, 58, PK_STATE_RUNNING, beat, 0);
+        assert(fabsf(peak / base_peak - 1.0f) <= 0.036f);
+        lo = fminf(lo, peak);
+        hi = fmaxf(hi, peak);
+    }
+    assert(hi - lo > 0.06f);
+
+    float up = ecg_sample_physiological(0.85f, 1.0f, 58, PK_STATE_IDLE, 0, 2000);
+    float down = ecg_sample_physiological(0.85f, 1.0f, 58, PK_STATE_IDLE, 0, 6000);
+    float swing_pixels = (up - down) * ECG_SCOPE_H * 0.45f;
+    assert(swing_pixels > 3.5f && swing_pixels < 4.0f);
+    bool saw_noise = false;
+    for (uint32_t ms = 0; ms < 8000; ms += 7) {
+        float baseline = ecg_sample_physiological(0.85f, 0.65f, 109, PK_STATE_RUNNING, 14, ms);
+        float loaded = ecg_sample_physiological(0.85f, 0.65f, 110, PK_STATE_RUNNING, 14, ms);
+        float error = ecg_sample_physiological(0.85f, 0.65f, 58, PK_STATE_ERROR, 14, ms);
+        assert(error == loaded && fabsf(loaded - baseline) <= 0.0141f);
+        if (fabsf(loaded - baseline) > 0.009f) saw_noise = true;
+        for (int phase = 0; phase < 100; phase++) {
+            float sample = ecg_sample_physiological(phase / 100.0f, 1.0f, 180, PK_STATE_ERROR, ms / 20, ms);
+            assert(sample > -0.36f && sample < 1.08f);
+        }
+    }
+    assert(saw_noise);
 }
 
 static void test_button_and_gate_safety_sm(void)
@@ -276,33 +346,57 @@ static void test_button_and_gate_safety_sm(void)
     assert(!button_sm_step(&sm, false, 3130, 25, false, 1000, &evt, &prog));
 }
 
-static void test_ui_renderer_dirty_bands_and_gate(void)
+static bool region_is(display_region_t r, int x, int y, int w, int h)
 {
-    ui_renderer_t *ui = (ui_renderer_t *)calloc(1, sizeof(ui_renderer_t));
-    uint16_t *fb = (uint16_t *)calloc(LCD_WIDTH * LCD_HEIGHT, sizeof(uint16_t));
-    assert(ui && fb);
+    return r.x == x && r.y == y && r.w == w && r.h == h;
+}
+
+static size_t render_to_panel(ui_renderer_t *ui, uint16_t *fb, uint16_t *panel,
+                              const ui_view_state_t *view, uint32_t now, display_region_t *dirty)
+{
+    // A poisoned back buffer verifies that only pixels repainted in this frame are transferred.
+    memset(fb, 0xA5, LCD_WIDTH * LCD_HEIGHT * sizeof(*fb));
+    size_t count = ui_renderer_render(ui, fb, view, 1.0f / 60.0f, now, dirty);
+    assert(count <= UI_MAX_DIRTY_REGIONS);
+    for (size_t i = 0; i < count; i++) {
+        display_region_t r = dirty[i];
+        assert(r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0);
+        assert(r.x + r.w <= LCD_WIDTH && r.y + r.h <= LCD_HEIGHT);
+        for (int y = r.y; y < r.y + r.h; y++) {
+            for (int x = r.x; x < r.x + r.w; x++) {
+                int pixel = y * LCD_WIDTH + x;
+                assert(fb[pixel] != 0xA5A5);
+                panel[pixel] = fb[pixel];
+            }
+        }
+    }
+    return count;
+}
+
+static void test_ui_renderer_dirty_regions_and_gate(void)
+{
+    ui_renderer_t *ui = calloc(1, sizeof(*ui));
+    uint16_t *fb = calloc(LCD_WIDTH * LCD_HEIGHT, sizeof(*fb));
+    uint16_t *panel = calloc(LCD_WIDTH * LCD_HEIGHT, sizeof(*panel));
+    assert(ui && fb && panel);
     ui_renderer_init(ui);
 
-    ui_view_state_t view;
-    memset(&view, 0, sizeof(view));
-    snprintf(view.agent, sizeof(view.agent), "PULSEKEY");
-    view.state = PK_STATE_IDLE;
-    view.bpm = 62;
-    view.amp = 0.65f;
-    view.color = (pk_rgb8_t){0x38, 0xBD, 0xF8};
-    snprintf(view.msg, sizeof(view.msg), "STANDBY");
-    view.online = false;
+    ui_view_state_t view = {
+        .agent = "PULSEKEY", .state = PK_STATE_IDLE, .bpm = STANDBY_BPM, .amp = 0.65f,
+        .color = {56, 189, 248}, .msg = "STANDBY",
+    };
+    assert(view.bpm == 58);
+    display_region_t dirty[UI_MAX_DIRTY_REGIONS];
+    assert(render_to_panel(ui, fb, panel, &view, 16, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(panel[25 * LCD_WIDTH + 243] == 0);
+    assert(panel[25 * LCD_WIDTH + UI_SIDEBAR_X] == pk_rgb565(14, 37, 45));
+    assert(panel[25 * LCD_WIDTH + 319] == pk_rgb565(8, 12, 16));
 
-    int y0 = -1, y1 = -1;
-    // Frame 1: full screen dirty (0..172)
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 16, &y0, &y1);
-    assert(y0 == 0 && y1 == LCD_HEIGHT);
+    assert(render_to_panel(ui, fb, panel, &view, 32, dirty) == 1);
+    assert(region_is(dirty[0], 0, 2, 244, 148));
+    assert(fb[25 * LCD_WIDTH + 280] == 0xA5A5);
 
-    // Frame 2: steady-state ECG -> only scope band dirty (24..128)
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 32, &y0, &y1);
-    assert(y0 == UI_SCOPE_Y && y1 == UI_SCOPE_Y + UI_SCOPE_H);
-
-    // Frame 3: enter Gate with full 32-char rule -> full screen dirty (0..172)
     view.gate_active = true;
     snprintf(view.gate_id, sizeof(view.gate_id), "req_001");
     memset(view.gate_agent, 'A', PK_MAX_AGENT_LEN);
@@ -310,90 +404,123 @@ static void test_ui_renderer_dirty_bands_and_gate(void)
     memset(view.gate_cmd, 'W', PK_MAX_CMD_LEN);
     view.gate_remaining_ms = 300000;
     view.gate_hold_progress = 0.5f;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 48, &y0, &y1);
-    assert(y0 == 0 && y1 == LCD_HEIGHT);
-    assert(fb[0] == pk_rgb565(239, 68, 68));
-    assert(fb[16 * LCD_WIDTH + 245] == pk_rgb565(185, 28, 28));
-    assert(fb[140 * LCD_WIDTH + 20] == pk_rgb565(245, 158, 11));
+    assert(render_to_panel(ui, fb, panel, &view, 48, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(panel[0] == pk_rgb565(239, 68, 68));
+    assert(panel[16 * LCD_WIDTH + 245] == pk_rgb565(185, 28, 28));
+    assert(panel[140 * LCD_WIDTH + 20] == pk_rgb565(245, 158, 11));
+    assert(panel[95 * LCD_WIDTH + 319] == pk_rgb565(239, 68, 68));
+    assert(panel[LCD_WIDTH * LCD_HEIGHT - 1] == pk_rgb565(239, 68, 68));
 
     snprintf(view.gate_cmd, sizeof(view.gate_cmd), "git push --force origin main");
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 64, &y0, &y1);
-    assert(fb[62 * LCD_WIDTH + 275] == pk_rgb565(24, 4, 8));
-    assert(fb[85 * LCD_WIDTH + 21] == pk_rgb565(254, 226, 226));
+    render_to_panel(ui, fb, panel, &view, 64, dirty);
+    assert(panel[62 * LCD_WIDTH + 275] == pk_rgb565(24, 4, 8));
+    assert(panel[85 * LCD_WIDTH + 21] == pk_rgb565(254, 226, 226));
 
-    // Exit Gate -> full screen restored (0..172)
+    assert(render_to_panel(ui, fb, panel, &view, 80, dirty) == 0);
+    view.gate_hold_progress = 0.8f;
+    assert(render_to_panel(ui, fb, panel, &view, 96, dirty) == 1);
+    assert(region_is(dirty[0], 12, 126, 296, 34));
+    assert(panel[140 * LCD_WIDTH + 20] == pk_rgb565(16, 185, 129));
+
+    view.gate_remaining_ms -= 1000;
+    view.gate_hold_progress = 0.9f;
+    assert(render_to_panel(ui, fb, panel, &view, 144, dirty) == UI_MAX_DIRTY_REGIONS);
+    assert(memcmp(panel, fb, LCD_WIDTH * LCD_HEIGHT * sizeof(*fb)) == 0);
+    assert(panel[95 * LCD_WIDTH + 319] == pk_rgb565(153, 27, 27));
+
     view.gate_active = false;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 80, &y0, &y1);
-    assert(y0 == 0 && y1 == LCD_HEIGHT);
-    assert(fb[(UI_SCOPE_Y + 17) * LCD_WIDTH + 101] == pk_rgb565(0, 0, 0));
-
+    assert(render_to_panel(ui, fb, panel, &view, 160, dirty) == 1);
+    assert(region_is(dirty[0], 0, 0, LCD_WIDTH, LCD_HEIGHT));
+    assert(panel[(UI_SCOPE_Y + 17) * LCD_WIDTH + 101] == 0);
+    assert(panel[25 * LCD_WIDTH + UI_SIDEBAR_X] == pk_rgb565(14, 37, 45));
+    free(panel);
     free(fb);
     free(ui);
 }
 
-static void test_bottom_bar_summary_and_bpm(void)
+static void test_status_strip_and_bpm(void)
 {
-    const struct {
-        const char *msg;
-        const char *summary;
-        int scale;
-    } cases[] = {
-        {"RUN: swift test", "swift test", 2},
-        {"WAIT: user", "user", 2},
-        {"IDLE: no tasks", "no tasks", 2},
-        {"ERR: timeout", "timeout", 2},
-        {"FRZ: paused", "paused", 2},
-        {"RUN: ", "", 2},
-        {"RUN:swift test", "RUN:swift test", 2},
-        {"log WAIT: user", "log WAIT: user", 2},
-        {"RUN: gemini-4-hydrogen high", "gemini-4-hydrogen high", 1},
-        {"ABCDEFGHIJKLMNOPQRSTUVWXYZ12", "ABCDEFGHIJKLMNOPQRSTUV...", 1},
+    const struct { const char *msg, *summary; } cases[] = {
+        {"RUN: swift test", "swift test"},
+        {"WAIT: user", "user"},
+        {"IDLE: no tasks", "no tasks"},
+        {"ERR: timeout", "timeout"},
+        {"FRZ: paused", "paused"},
+        {"RUN: ", ""},
+        {"RUN:swift test", "swift test"},
+        {"log WAIT: user", "log WAIT: user"},
+        {"RUN: gemini-4-hydrogen high", "gemini-4-hydrogen high"},
+        {"ABCDEFGHIJKLMNOPQRSTUVWXYZ12", "ABCDEFGHIJKLMNOPQRSTU..."},
     };
     ui_renderer_t *ui = calloc(1, sizeof(*ui));
     uint16_t *fb = calloc(LCD_WIDTH * LCD_HEIGHT, sizeof(*fb));
-    uint16_t *expected = calloc(LCD_WIDTH * UI_BOT_BAR_H, sizeof(*expected));
-    assert(ui && fb && expected);
+    uint16_t *panel = calloc(LCD_WIDTH * LCD_HEIGHT, sizeof(*panel));
+    assert(ui && fb && panel);
     ui_renderer_init(ui);
-    ui_view_state_t view = {.state = PK_STATE_RUNNING, .bpm = 118, .amp = 0.65f, .online = true};
-    const uint16_t bg = pk_rgb565(4, 6, 9);
+    ui_view_state_t view = {
+        .agent = "Codex", .state = PK_STATE_RUNNING, .bpm = 118, .amp = 0.65f, .online = true,
+        .color = {56, 189, 248}, .dots = {PK_DOT_IDLE, PK_DOT_RUNNING, PK_DOT_WAITING, PK_DOT_ERROR},
+    };
+    const uint16_t bg = pk_rgb565(8, 12, 16);
     const uint16_t text = pk_rgb565(203, 213, 225);
-    const uint16_t accent = pk_rgb565(52, 211, 153);
-    const int bpm_edge = LCD_WIDTH - 8;
-
-    int y0, y1;
+    const uint16_t accent = pk_rgb565(56, 189, 248);
+    display_region_t dirty[UI_MAX_DIRTY_REGIONS];
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         snprintf(view.msg, sizeof(view.msg), "%s", cases[i].msg);
-        ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, (uint32_t)i * 16, &y0, &y1);
-        assert(y1 == LCD_HEIGHT);
-        for (int px = 0; px < LCD_WIDTH * UI_BOT_BAR_H; px++) expected[px] = bg;
-        int scale = cases[i].scale;
-        font_draw_text(expected, LCD_WIDTH, UI_BOT_BAR_H, 76, UI_BOT_BAR_H / 2 - 7 * scale / 2,
-                       cases[i].summary, text, scale, scale == 2 ? 1 : 2);
-        font_draw_text(expected, LCD_WIDTH, UI_BOT_BAR_H, bpm_edge - font_measure_text("118", 3, 2),
-                       UI_BOT_BAR_H / 2 - 10, "118", accent, 3, 2);
-        for (int row = 1; row < UI_BOT_BAR_H; row++) {
-            int start = row * LCD_WIDTH + 64;
-            assert(memcmp(fb + UI_BOT_BAR_Y * LCD_WIDTH + start, expected + start,
-                          (LCD_WIDTH - 64) * sizeof(*fb)) == 0);
+        size_t count = render_to_panel(ui, fb, panel, &view, (uint32_t)i * 16, dirty);
+        if (i > 0) {
+            assert(count == 2);
+            assert(region_is(dirty[1], 0, 150, 244, 22));
+        }
+        uint16_t expected[7 * LCD_WIDTH] = {0};
+        font_draw_text(expected, LCD_WIDTH, 7, 90, 0, cases[i].summary, text, 1, 1);
+        for (int row = 0; row < 7; row++) {
+            int start = row * LCD_WIDTH + 90;
+            assert(memcmp(panel + 158 * LCD_WIDTH + start, expected + start, (244 - 90) * sizeof(*fb)) == 0);
         }
     }
 
-    // BPM-only updates repaint the footer and clear digits when the value gets shorter.
+    assert(panel[23 * LCD_WIDTH + 266] == accent); // Leftmost digit of 118.
+    assert(panel[18 * LCD_WIDTH + 303] == accent);
+    assert(panel[50 * LCD_WIDTH + 303] == accent);
+    assert(panel[128 * LCD_WIDTH + 264] == pk_rgb565(56, 189, 248));
+    assert(panel[147 * LCD_WIDTH + 264] == pk_rgb565(239, 68, 68));
+    uint16_t footer = panel[150 * LCD_WIDTH + 20];
     view.bpm = 45;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 176, &y0, &y1);
-    assert(y0 == UI_SCOPE_Y && y1 == LCD_HEIGHT);
-    for (int row = 1; row < UI_BOT_BAR_H; row++) {
-        for (int x = bpm_edge - font_measure_text("118", 3, 2);
-             x < bpm_edge - font_measure_text("45", 3, 2); x++) {
-            assert(fb[(UI_BOT_BAR_Y + row) * LCD_WIDTH + x] == bg);
-        }
-    }
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 192, &y0, &y1);
-    assert(y0 == UI_SCOPE_Y && y1 == UI_BOT_BAR_Y);
+    assert(render_to_panel(ui, fb, panel, &view, 176, dirty) == 2);
+    assert(region_is(dirty[1], 250, 17, 64, 49));
+    assert(panel[23 * LCD_WIDTH + 266] == bg);
+    assert(panel[50 * LCD_WIDTH + 303] == bg);
+    assert(panel[150 * LCD_WIDTH + 20] == footer);
+    assert(panel[128 * LCD_WIDTH + 264] == accent);
+    assert(render_to_panel(ui, fb, panel, &view, 192, dirty) == 1);
 
-    free(expected);
+    view.state = PK_STATE_ERROR;
+    view.dots[4] = PK_DOT_RUNNING;
+    snprintf(view.agent, sizeof(view.agent), "SixteenCharAgent");
+    assert(render_to_panel(ui, fb, panel, &view, 208, dirty) == UI_MAX_DIRTY_REGIONS);
+    assert(region_is(dirty[2], 250, 71, 64, 41));
+    assert(region_is(dirty[3], 250, 120, 64, 36));
+    assert(panel[23 * LCD_WIDTH + 276] == pk_rgb565(251, 65, 92));
+    free(panel);
     free(fb);
     free(ui);
+}
+
+static ui_view_state_t scope_fixture(void)
+{
+    return (ui_view_state_t){
+        .agent = "T3 Code", .msg = "RUN: build", .state = PK_STATE_RUNNING,
+        .online = true, .bpm = 118, .amp = 0.35f, .color = {56, 189, 248},
+        .dots = {PK_DOT_RUNNING, PK_DOT_RUNNING, PK_DOT_RUNNING, PK_DOT_WAITING, PK_DOT_IDLE},
+        .has_ecg_ms = true, .ecg_ms = 150, .ecg_received_ms = 1000, .lane_count = 2,
+        .lanes = {
+            {.tag = "HYD-H", .color = {0, 229, 255}, .bpm = 118, .amp = 0.88f, .state = PK_STATE_RUNNING},
+            {.tag = "SOL-H", .color = {16, 185, 129}, .bpm = 106, .amp = 0.76f, .state = PK_STATE_RUNNING},
+            {.tag = "AGY", .color = {168, 85, 247}, .bpm = 130, .amp = 0.93f, .state = PK_STATE_RUNNING}
+        }
+    };
 }
 
 static void test_multi_lane_scope_and_peak_color(void)
@@ -405,65 +532,93 @@ static void test_multi_lane_scope_and_peak_color(void)
     uint16_t *after = fb + LCD_WIDTH * LCD_HEIGHT;
     for (int x = 0; x < LCD_WIDTH; x++) guarded[x] = after[x] = 0xABCD;
     ui_renderer_init(ui);
-    ui_view_state_t view = {
-        .online = true, .bpm = 55, .amp = 0.35f, .color = {56, 189, 248},
-        .has_ecg_ms = true, .ecg_ms = 150, .ecg_received_ms = 1000,
-        .lane_count = 2,
-        .lanes = {
-            {.tag = "HYD-H", .color = {0, 229, 255}, .bpm = 118, .amp = 0.88f, .state = PK_STATE_RUNNING},
-            {.tag = "SOL-H", .color = {16, 185, 129}, .bpm = 106, .amp = 0.76f, .state = PK_STATE_RUNNING},
-            {.tag = "AGY", .color = {168, 85, 247}, .bpm = 130, .amp = 0.93f, .state = PK_STATE_RUNNING}
-        }
-    };
-    int y0, y1;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1000, &y0, &y1);
+    ui_view_state_t view = scope_fixture();
+    display_region_t dirty[UI_MAX_DIRTY_REGIONS];
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1000, dirty);
     assert(ui->rgb_color.g == 229 && ui->rgb_flash > 0.99f);
-    assert(ui->ecg[0].height == 52 && ui->ecg[1].height == 52);
-    assert(ui->ecg[0].prev_px == 14 && ui->ecg[1].prev_px == 14);
-    uint16_t separator = pk_rgb565(16, 26, 34);
-    assert(fb[(UI_SCOPE_Y + 52) * LCD_WIDTH] == separator);
-    assert(fb[(UI_SCOPE_Y + 52) * LCD_WIDTH + 4] == pk_rgb565(0, 0, 0));
-    assert(fb[(UI_SCOPE_Y + 17) * LCD_WIDTH + 101] == pk_rgb565(0, 0, 0));
-    assert(fb[(UI_SCOPE_Y + 52 + 17) * LCD_WIDTH + 101] == pk_rgb565(0, 0, 0));
-    uint16_t top = fb[(UI_SCOPE_Y - 1) * LCD_WIDTH];
-    uint16_t bottom = fb[(UI_SCOPE_Y + UI_SCOPE_H) * LCD_WIDTH];
+    assert(ui->ecg[0].height == 73 && ui->ecg[1].height == 74);
+    assert(ui->ecg[0].prev_px == 10 && ui->ecg[1].prev_px == 10);
+    assert(fabsf(ui->ecg[0].phase - 0.295f) < 0.00001f);
+    uint16_t separator = pk_rgb565(14, 37, 45);
+    assert(fb[(UI_SCOPE_Y + 73) * LCD_WIDTH] == separator);
+    assert(fb[(UI_SCOPE_Y + 73) * LCD_WIDTH + 4] == 0);
 
     view.lanes[0].bpm = 137;
     view.phase_count = 2;
     view.phase[0] = 57150;
     view.phase[1] = 20000;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1000, &y0, &y1);
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1000, dirty);
     assert(ui->rgb_color.g == 229 && ui->rgb_flash > 0.99f);
+    assert(fabsf(ui->ecg[0].phase - 0.295f) < 0.00001f);
     view.phase_count = 0;
     view.lanes[0].bpm = 118;
 
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1395, &y0, &y1);
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1395, dirty);
     assert(ui->rgb_color.g == 185 && ui->rgb_flash > 0.98f);
 
     view.lane_count = 3;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1410, &y0, &y1);
+    assert(ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1410, dirty) == 1);
+    assert(region_is(dirty[0], 0, 2, 244, 148));
+    const int offsets[] = {0, 49, 99};
+    const int heights[] = {48, 49, 49};
     for (int i = 0; i < 3; i++) {
-        assert(ui->ecg[i].height == 34);
-        assert(ui->ecg[i].prev_py >= 4 && ui->ecg[i].prev_py < 30);
-        assert(ui->ecg[i].trail == ui->phosphor + i * 35 * ECG_SCOPE_W);
-        assert(fb[(UI_SCOPE_Y + i * 35 + 17) * LCD_WIDTH + 101] == pk_rgb565(0, 0, 0));
+        assert(ui->ecg[i].height == heights[i]);
+        assert(ui->ecg[i].trail == ui->phosphor + offsets[i] * ECG_SCOPE_W);
+        assert(fb[(UI_SCOPE_Y + offsets[i] + 3) * LCD_WIDTH + 5] != 0);
+        assert(fb[(UI_SCOPE_Y + offsets[i] + 17) * LCD_WIDTH + 101] == 0);
     }
-    assert(fb[(UI_SCOPE_Y + 34) * LCD_WIDTH] == separator);
-    assert(fb[(UI_SCOPE_Y + 69) * LCD_WIDTH] == separator);
-    assert(y0 == UI_SCOPE_Y && y1 == UI_SCOPE_Y + UI_SCOPE_H);
-    assert(fb[(UI_SCOPE_Y - 1) * LCD_WIDTH] == top);
-    assert(fb[(UI_SCOPE_Y + UI_SCOPE_H) * LCD_WIDTH] == bottom);
+    assert(fb[(UI_SCOPE_Y + 48) * LCD_WIDTH] == separator);
+    assert(fb[(UI_SCOPE_Y + 98) * LCD_WIDTH] == separator);
+
+    view.ecg_ms = PK_ECG_CLOCK_PERIOD_MS - 1;
+    view.ecg_received_ms = 2000;
+    view.phase_count = 3;
+    view.phase[0] = 17700;
+    view.phase[1] = 18000;
+    view.phase[2] = 18100;
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 2000, dirty);
+    float phase_before_wrap = ui->ecg[0].phase;
+    int x = ui->ecg[0].prev_px;
+    assert(x == ECG_SCOPE_W - 1);
+    for (int y = 0; y < heights[0]; y++) {
+        for (int d = 1; d <= ECG_ERASE_W; d++) {
+            if (y >= 3 && y < 14 && d - 1 >= 5) continue; // Fixed track label.
+            assert(fb[(UI_SCOPE_Y + y) * LCD_WIDTH + (x + d) % ECG_SCOPE_W] == 0);
+        }
+    }
+    assert(fb[(UI_SCOPE_Y + 3) * LCD_WIDTH + 5] == pk_rgb565(0, 229, 255));
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 2001, dirty);
+    assert(ui->ecg[0].prev_px == 0);
+    assert(fabsf(ui->ecg[0].phase - phase_before_wrap - 118.0f / 60000.0f) < 0.00001f);
 
     view.lane_count = 1;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1426, &y0, &y1);
-    assert(ui->ecg[0].height == 104 && ui->ecg[0].lut_color.g == 229);
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 2017, dirty);
+    assert(ui->ecg[0].height == ECG_SCOPE_H && ui->ecg[0].lut_color.g == 229);
     view.lane_count = 0;
-    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1442, &y0, &y1);
-    assert(ui->ecg[0].height == 104 && ui->ecg[0].lut_color.g == 189);
-    assert(sizeof(*ui) < ECG_SCOPE_W * ECG_SCOPE_H + 3000);
-    for (int x = 0; x < LCD_WIDTH; x++) assert(guarded[x] == 0xABCD && after[x] == 0xABCD);
+    ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 2033, dirty);
+    assert(ui->ecg[0].height == ECG_SCOPE_H && ui->ecg[0].lut_color.g == 189);
+    assert(sizeof(*ui) < 40U * 1024);
+    for (int x_guard = 0; x_guard < LCD_WIDTH; x_guard++) assert(guarded[x_guard] == 0xABCD && after[x_guard] == 0xABCD);
     free(guarded);
     free(ui);
+}
+
+static int write_scope_fixture(void)
+{
+    ui_renderer_t *ui = calloc(1, sizeof(*ui));
+    uint16_t *fb = calloc(LCD_WIDTH * LCD_HEIGHT, sizeof(*fb));
+    assert(ui && fb);
+    ui_renderer_init(ui);
+    ui_view_state_t view = scope_fixture();
+    view.lane_count = 3;
+    display_region_t dirty[UI_MAX_DIRTY_REGIONS];
+    for (int frame = 0; frame < 200; frame++) {
+        ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 1000 + frame * 1000 / 60, dirty);
+    }
+    size_t written = fwrite(fb, sizeof(*fb), LCD_WIDTH * LCD_HEIGHT, stdout);
+    free(fb);
+    free(ui);
+    return written == LCD_WIDTH * LCD_HEIGHT ? 0 : 1;
 }
 
 static void test_session_hello_timeout_and_reconnect(void)
@@ -502,17 +657,33 @@ static void test_session_hello_timeout_and_reconnect(void)
     assert(sm.ever_received_host_msg);
 }
 
-int main(void)
+static void test_60fps_tick_cadence(void)
 {
+    assert(TARGET_FPS == 60);
+    unsigned ticks = 0, remainder = 0;
+    for (unsigned frame = 1; frame <= 600; frame++) {
+        unsigned interval = frame_period_ticks(1000, &remainder);
+        assert(interval == 16 || interval == 17);
+        ticks += interval;
+        assert(ticks == frame * 1000 / 60);
+    }
+    assert(ticks == 10000 && remainder == 0);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "--scope-fixture") == 0) return write_scope_fixture();
     test_protocol_pulse_and_clamping();
     test_protocol_lanes();
     test_protocol_gate_cfg_ping_and_rejects();
     test_ecg_waveform_and_phosphor_engine();
+    test_physiological_variation();
     test_button_and_gate_safety_sm();
-    test_ui_renderer_dirty_bands_and_gate();
-    test_bottom_bar_summary_and_bpm();
+    test_ui_renderer_dirty_regions_and_gate();
+    test_status_strip_and_bpm();
     test_multi_lane_scope_and_peak_color();
     test_session_hello_timeout_and_reconnect();
+    test_60fps_tick_cadence();
     printf("ALL C FIRMWARE UNIT TESTS PASSED\n");
     return 0;
 }

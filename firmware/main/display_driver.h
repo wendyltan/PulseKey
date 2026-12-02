@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,11 +23,15 @@ void display_set_brightness(uint8_t percent);
  */
 uint16_t *display_get_back_buffer(void);
 
+typedef struct {
+    int x, y, w, h;
+} display_region_t;
+
 /**
- * @brief Swap front/back framebuffers and DMA-flush dirty row range [y_start, y_end) to ST7789.
+ * @brief Swap framebuffers once and DMA-flush the dirty rectangles to ST7789.
  * Waits safely for any prior SPI DMA transfer before reusing DMA strip buffers.
  */
-void display_present_rows(int y_start, int y_end);
+void display_present(const display_region_t *regions, size_t count);
 
 #ifdef __cplusplus
 }

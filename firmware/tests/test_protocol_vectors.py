@@ -1,22 +1,49 @@
 #!/usr/bin/env python3
 """
-Host-side verification of PulseKey firmware NDJSON protocol handling & edge cases.
+Host-side verification of PulseKey protocol vectors and the rendered scope fixture.
 """
+from array import array
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
-CLI_BIN = TESTS_DIR / "test_firmware_logic_bin"
+
+
+def check_scope_fixture(binary: Path) -> None:
+    pixels = array("H")
+    pixels.frombytes(subprocess.check_output([str(binary), "--scope-fixture"]))
+    assert len(pixels) == 320 * 172
+
+    def pixel(x: int, y: int) -> int:
+        return pixels[y * 320 + x]
+
+    def rgb565(r: int, g: int, b: int) -> int:
+        return (r >> 3) << 11 | (g >> 2) << 5 | b >> 3
+
+    side_rule = rgb565(14, 37, 45)
+    assert all(pixel(244, y) == side_rule for y in range(172))
+    assert all(pixel(319, y) == rgb565(8, 12, 16) for y in range(172))
+    for separator in (50, 100):
+        assert [pixel(x, separator) for x in range(8)] == [side_rule] * 4 + [0] * 4
+
+    # The fixture ends at ecg_ms=3466, after crossing the right edge once.
+    head = (3466 * 96 % 320_000) * 244 // 320_000
+    for y0, y1 in ((2, 50), (51, 100), (101, 150)):
+        assert sum(pixel(head, y) == 0xFFFF for y in range(y0, y1)) == 1
+        assert all(pixel(x, y) == 0 for x in range(head + 1, head + 11) for y in range(y0 + 14, y1))
+        assert all(pixel(5, y) != 0 for y in range(y0 + 3, y0 + 14))
+        assert any(pixel(x, y) for x in range(60, 110) for y in range(y0 + 17, y0 + 22))
+
+    assert pixel(265, 23) == rgb565(56, 189, 248)  # leftmost segment of 118
+    assert pixel(303, 50) == rgb565(56, 189, 248)  # bottom segment of the 8
+    print("ALL PYTHON SCOPE FRAMEBUFFER CHECKS PASSED")
 
 
 def main() -> int:
-    if not CLI_BIN.exists():
-        print(f"Missing compiled binary {CLI_BIN}", file=sys.stderr)
-        return 1
-
-    res = subprocess.run([str(CLI_BIN)], capture_output=True, text=True, check=False)
+    binary = Path(sys.argv[1])
+    res = subprocess.run([str(binary)], capture_output=True, text=True, check=False)
     print(res.stdout, end="")
     if res.stderr:
         print(res.stderr, file=sys.stderr, end="")
@@ -53,6 +80,7 @@ def main() -> int:
         assert 45 <= lane["bpm"] <= 180 and 0.1 <= lane["amp"] <= 1.0
 
     print("ALL PYTHON PROTOCOL VECTOR CHECKS PASSED")
+    check_scope_fixture(binary)
     return 0
 
 

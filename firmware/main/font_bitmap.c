@@ -1,4 +1,5 @@
 #include "font_bitmap.h"
+#include <stdbool.h>
 
 #include <string.h>
 
@@ -101,21 +102,14 @@ static const uint8_t s_font5x7[95][5] = {
     {0x10,0x08,0x08,0x10,0x08}, // '~'
 };
 
-void font_draw_text(uint16_t *fb,
-                    int fb_w,
-                    int fb_h,
-                    int x,
-                    int y,
-                    const char *text,
-                    uint16_t color,
-                    int scale,
-                    int gap)
+static void draw_text(uint16_t *fb, int fb_w, int fb_h, int x, int y,
+                      const char *text, uint16_t color, int scale, int gap, size_t count)
 {
     if (!fb || !text || scale < 1) return;
     int pitch = 5 * scale + gap;
     int cur_x = x;
 
-    for (const char *p = text; *p; p++) {
+    for (const char *p = text; count > 0 && *p; p++, count--) {
         unsigned char ch = (unsigned char)*p;
         if (ch < 0x20 || ch > 0x7E) {
             ch = '?';
@@ -148,9 +142,60 @@ void font_draw_text(uint16_t *fb,
     }
 }
 
+void font_draw_text(uint16_t *fb, int fb_w, int fb_h, int x, int y, const char *text,
+                    uint16_t color, int scale, int gap)
+{
+    draw_text(fb, fb_w, fb_h, x, y, text, color, scale, gap, SIZE_MAX);
+}
+
 int font_measure_text(const char *text, int scale, int gap)
 {
     if (!text || !text[0] || scale < 1) return 0;
     size_t len = strlen(text);
     return (int)len * (5 * scale + gap) - gap;
+}
+
+void font_draw_text_fit(uint16_t *fb, int fb_w, int fb_h, int x, int y, const char *text,
+                        uint16_t color, int scale, int gap, int max_width)
+{
+    if (!text || scale < 1 || gap < 0 || max_width < 5 * scale) return;
+    int pitch = 5 * scale + gap;
+    size_t fit = (size_t)(max_width + gap) / pitch;
+    if (strlen(text) <= fit) {
+        draw_text(fb, fb_w, fb_h, x, y, text, color, scale, gap, fit);
+        return;
+    }
+    size_t dots = fit < 3 ? fit : 3;
+    size_t keep = fit - dots;
+    draw_text(fb, fb_w, fb_h, x, y, text, color, scale, gap, keep);
+    draw_text(fb, fb_w, fb_h, x + (int)keep * pitch, y, "...", color, scale, gap, dots);
+}
+
+void font_draw_number7(uint16_t *fb, int fb_w, int fb_h, int center_x, int y,
+                       unsigned value, uint16_t color)
+{
+    if (!fb) return;
+    static const uint8_t masks[] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+    static const struct { uint8_t x, y; bool vertical; } segments[] = {
+        {2, 0, false}, {14, 2, true}, {14, 19, true}, {2, 31, false},
+        {0, 19, true}, {0, 2, true}, {2, 15, false},
+    };
+    enum { WIDTH = 18, PITCH = 22, SEGMENT_LENGTH = 14, THICKNESS = 4 };
+    if (value > 999) value = 999;
+    int digits = value >= 100 ? 3 : value >= 10 ? 2 : 1;
+    int x = center_x + ((digits - 1) * PITCH - WIDTH) / 2;
+    for (int digit = 0; digit < digits; digit++, x -= PITCH, value /= 10) {
+        uint8_t mask = masks[value % 10];
+        for (size_t i = 0; i < sizeof(segments) / sizeof(segments[0]); i++) {
+            if ((mask & (1U << i)) == 0) continue;
+            for (int layer = 0; layer < THICKNESS; layer++) {
+                int bevel = layer == 0 || layer == THICKNESS - 1 ? 1 : 0;
+                for (int pos = bevel; pos < SEGMENT_LENGTH - bevel; pos++) {
+                    int px = x + segments[i].x + (segments[i].vertical ? layer : pos);
+                    int py = y + segments[i].y + (segments[i].vertical ? pos : layer);
+                    if (px >= 0 && px < fb_w && py >= 0 && py < fb_h) fb[py * fb_w + px] = color;
+                }
+            }
+        }
+    }
 }
