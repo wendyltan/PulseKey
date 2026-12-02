@@ -5,21 +5,23 @@ import SwiftUI
 struct LiveConsoleView: View {
     let store: PulseKeyStore
     let isVisible: Bool
+    var limit: CGFloat = 180
 
     var body: some View {
-        if !isVisible {
-            Color.clear
-        } else if store.liveConsoleCards.isEmpty {
-            ContentUnavailableView("暂无活动", systemImage: "terminal")
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 8) {
+        if isVisible && !store.liveConsoleCards.isEmpty {
+            ScopeScroll(limit: limit) {
+                VStack(spacing: 1) {
                     ForEach(store.liveConsoleCards) { card in
                         cardView(card)
                     }
                 }
-                .padding(2)
             }
+        } else {
+            Label("暂无活动", systemImage: "terminal")
+                .font(ScopePalette.body)
+                .foregroundStyle(ScopePalette.muted)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
         }
     }
 
@@ -27,43 +29,47 @@ struct LiveConsoleView: View {
         Button {
             store.triggerFocusJump(agentID: card.agentID)
         } label: {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(verbatim: card.tag)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(ScopePalette.silk)
                         .foregroundStyle(Color(hex: card.color))
                     Text(verbatim: card.title)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(ScopePalette.body.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if let startedAt = card.startedAt {
                         Text(startedAt, style: .timer)
-                            .font(.system(size: 10, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .font(ScopePalette.silk)
+                            .foregroundStyle(ScopePalette.muted)
                     }
-                    Image(systemName: "arrow.up.forward")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "arrow.up.right")
+                        .font(ScopePalette.silk)
+                        .foregroundStyle(ScopePalette.phosphor)
+                        .accessibilityHidden(true)
                 }
 
                 ForEach(card.operations) { operation in
-                    HStack(spacing: 7) {
+                    HStack(spacing: 6) {
                         Circle()
                             .fill(statusColor(operation.status))
-                            .frame(width: 5, height: 5)
+                            .frame(width: 4, height: 4)
                             .accessibilityLabel(statusLabel(operation.status))
                         Text(verbatim: operation.summary)
                             .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(ScopePalette.muted)
                             .lineLimit(1)
-                            .foregroundStyle(.secondary)
                     }
                     .help(operation.summary)
                 }
             }
-            .padding(9)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
+            .background(ScopePalette.panel)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Color(hex: card.color).opacity(0.55)).frame(width: 1)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -72,11 +78,10 @@ struct LiveConsoleView: View {
 
     private func statusColor(_ status: LiveConsoleOperation.Status) -> Color {
         switch status {
-        case .running: .cyan
-        case .completed: .green
-        case .failed: .red
-        case .waiting: .orange
-        case .unknown: .secondary
+        case .running, .completed: ScopePalette.phosphor
+        case .failed: ScopePalette.alarm
+        case .waiting: ScopePalette.amber
+        case .unknown: ScopePalette.muted
         }
     }
 
@@ -92,7 +97,7 @@ struct LiveConsoleView: View {
 }
 
 // MenuBarExtra may keep its SwiftUI content mounted after the window closes.
-struct WindowVisibility: NSViewRepresentable {
+struct PopoverWindowVisibility: NSViewRepresentable {
     let onChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> Observer {
@@ -100,8 +105,9 @@ struct WindowVisibility: NSViewRepresentable {
     }
 
     func updateNSView(_ view: Observer, context: Context) {
+        let needsInitialCheck = view.onChange == nil
         view.onChange = onChange
-        view.scheduleCheck()
+        if needsInitialCheck { view.scheduleCheck() }
     }
 
     static func dismantleNSView(_ view: Observer, coordinator: Void) {
@@ -133,7 +139,9 @@ struct WindowVisibility: NSViewRepresentable {
             let clearVisibility = lastVisible ? onChange : nil
             onChange = nil
             lastVisible = false
-            DispatchQueue.main.async { clearVisibility?(false) }
+            if let clearVisibility {
+                DispatchQueue.main.async { clearVisibility(false) }
+            }
         }
 
         func scheduleCheck() {

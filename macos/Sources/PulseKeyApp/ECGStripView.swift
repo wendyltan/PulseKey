@@ -9,43 +9,67 @@ struct ECGStripView: View {
     let isHardwareOnline: Bool
     let onFocusJump: (UUID?) -> Void
     let onGateLocalDecision: (GateDecision) -> Void
+    var minimumTraceHeight: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10)
-        Group {
-            if lanes.count > 1 {
-                VStack(spacing: 0) {
-                    scope
-                    footer.padding(.vertical, 4)
-                }
-            } else {
-                ZStack {
-                    scope
-                    VStack(spacing: 0) {
-                        primaryBar
-                        Spacer()
-                        footer
+        let shape = RoundedRectangle(cornerRadius: 7)
+        VStack(spacing: 0) {
+            header
+            ZStack {
+                graticule
+                if isVisible {
+                    TimelineView(.animation(minimumInterval: frameInterval, paused: reduceMotion)) { _ in
+                        Canvas { context, size in
+                            let clock = PulseKeyProtocol.ecgClockMilliseconds
+                            let height = size.height / CGFloat(lanes.count)
+                            for (index, lane) in lanes.enumerated() {
+                                let rect = CGRect(x: 0, y: CGFloat(index) * height, width: size.width, height: height)
+                                var row = context
+                                row.clip(to: Path(rect))
+                                row.translateBy(x: rect.minX, y: rect.minY)
+                                let phase = activeGate == nil && pulse.phase?.count == lanes.count ? pulse.phase?[index] : nil
+                                let signal = ECGSignal(lane: lane, laneIndex: index,
+                                                       clockMilliseconds: clock, phaseOffset: phase)
+                                drawTrace(signal, color: Color(hex: lane.color), in: row, size: rect.size)
+                            }
+                        }
+                        .accessibilityHidden(true)
                     }
-                    .padding(.vertical, 5)
+                }
+                VStack(spacing: 0) {
+                    ForEach(lanes.indices, id: \.self) { index in
+                        channel(lanes[index], index: index)
+                    }
                 }
             }
+            .frame(height: max(traceHeight, minimumTraceHeight))
+            footer
         }
-        .background(Color.black)
+        .padding(3)
+        .background(.black, in: shape)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(primaryColor.opacity(0.28), lineWidth: 1).allowsHitTesting(false))
-        .frame(height: lanes.count == 3 ? 104 : (lanes.count == 2 ? 92 : 64))
-        .animation(.easeInOut(duration: 0.22), value: lanes.count)
+        .overlay {
+            shape.strokeBorder(activeGate == nil ? ScopePalette.edge : ScopePalette.alarm.opacity(0.65),
+                               lineWidth: 1 / displayScale)
+        }
+        .animation(isVisible && !reduceMotion ? .easeInOut(duration: 0.20) : nil, value: lanes.count)
     }
 
     private var lanes: [PulseLane] {
         if activeGate != nil {
-            return [PulseLane(tag: "GATE", color: "#EF4444", bpm: pulse.bpm, amp: pulse.amp, state: .error)]
+            return [PulseLane(tag: "GATE", color: "#FF827F", bpm: pulse.bpm, amp: pulse.amp, state: .error)]
         }
         return pulse.displayLanes
     }
 
-    private var primaryColor: Color {
-        Color(hex: activeGate == nil ? pulse.color : "#EF4444")
+    private var traceHeight: CGFloat {
+        switch lanes.count {
+        case 1: 108
+        case 2: 160
+        default: 198
+        }
     }
 
     private var frameInterval: TimeInterval {
@@ -53,50 +77,67 @@ struct ECGStripView: View {
         return active && (isHardwareOnline || lanes.count > 1) ? 1.0 / 15.0 : 1.0 / 10.0
     }
 
-    private var scope: some View {
-        TimelineView(.animation(minimumInterval: frameInterval, paused: !isVisible)) { _ in
-            Canvas { context, size in
-                let clock = PulseKeyProtocol.ecgClockMilliseconds
-                let height = size.height / CGFloat(lanes.count)
-                for (index, lane) in lanes.enumerated() {
-                    let rect = CGRect(x: 0, y: CGFloat(index) * height, width: size.width, height: height)
-                    var row = context
-                    row.clip(to: Path(rect))
-                    row.translateBy(x: rect.minX, y: rect.minY)
-                    drawGrid(in: row, size: rect.size, showGrid: lanes.count < 3)
-                    let phase = activeGate == nil && pulse.phase?.count == lanes.count ? pulse.phase?[index] : nil
-                    let signal = ECGSignal(lane: lane, laneIndex: index, clockMilliseconds: clock, phaseOffset: phase)
-                    drawTrace(signal, color: Color(hex: lane.color), in: row, size: rect.size)
+    private var header: some View {
+        HStack(spacing: 7) {
+            Image(systemName: activeGate == nil ? "waveform.path.ecg" : "lock.fill")
+                .foregroundStyle(activeGate == nil ? ScopePalette.phosphor : ScopePalette.alarm)
+                .accessibilityHidden(true)
+            Text(activeGate == nil ? "TRIG" : "LOCK")
+                .foregroundStyle(activeGate == nil ? ScopePalette.phosphor : ScopePalette.alarm)
+            Text(activeGate?.agent ?? pulse.agent)
+                .foregroundStyle(ScopePalette.ink)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if activeGate == nil {
+                Text(pulse.state.rawValue.uppercased())
+                    .foregroundStyle(ScopePalette.muted)
+                Button { onFocusJump(laneAgentIDs.first) } label: {
+                    Image(systemName: "scope")
+                        .padding(.leading, 4)
+                        .frame(minWidth: 23, minHeight: 23)
+                        .contentShape(Rectangle())
                 }
-                drawSeparators(in: context, size: size, laneHeight: height)
-            }
-            .accessibilityHidden(true)
-        }
-        .overlay {
-            VStack(spacing: 0) {
-                ForEach(lanes.indices, id: \.self) { index in
-                    laneControl(lanes[index], index: index)
-                }
+                .buttonStyle(.plain)
+                .foregroundStyle(ScopePalette.phosphor)
+                .help("切换到当前应用")
+                .accessibilityLabel("切换到当前应用")
+            } else {
+                Text("按住 BOOT 签核")
+                    .foregroundStyle(ScopePalette.alarm)
             }
         }
+        .font(ScopePalette.silk)
+        .padding(.horizontal, 8)
+        .frame(height: 23)
+        .background(Color(hex: "#091316"))
     }
 
-    private func laneControl(_ lane: PulseLane, index: Int) -> some View {
+    private func channel(_ lane: PulseLane, index: Int) -> some View {
         let color = Color(hex: lane.color)
-        let label = ZStack(alignment: .topLeading) {
-            Color.clear
-            if lanes.count > 1 {
-                Text(lane.tag)
-                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+        let label = VStack {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("CH\(index + 1)")
+                    .font(ScopePalette.silk)
                     .foregroundStyle(color)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(color.opacity(0.16))
-                    .overlay(alignment: .leading) { Rectangle().fill(color).frame(width: 2) }
-                    .padding(.leading, 5)
-                    .padding(.top, 3)
+                if lanes.count > 1 {
+                    Text(lane.tag)
+                        .font(ScopePalette.silk)
+                        .foregroundStyle(ScopePalette.ink)
+                }
+                Spacer(minLength: 0)
+                if activeGate == nil {
+                    Text("\(lane.bpm)")
+                        .font(.system(size: lanes.count == 1 ? 21 : 15, weight: .medium, design: .monospaced))
+                        .foregroundStyle(color)
+                    Text("BPM")
+                        .font(ScopePalette.silk)
+                        .foregroundStyle(ScopePalette.muted)
+                }
             }
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 9)
+        .padding(.top, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
 
@@ -104,124 +145,117 @@ struct ECGStripView: View {
             if activeGate == nil, laneAgentIDs.indices.contains(index) {
                 Button { onFocusJump(laneAgentIDs[index]) } label: { label }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("瞬移焦点 · \(lane.tag)")
+                    .accessibilityLabel("切换焦点，通道 \(index + 1)，\(lane.tag)，\(lane.bpm) BPM")
             } else {
                 label.allowsHitTesting(false)
             }
         }
     }
 
-    private var primaryBar: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(primaryColor)
-                .frame(width: 6, height: 6)
-                .shadow(color: primaryColor, radius: 3)
-            Text(pulse.agent)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-            Text((activeGate == nil ? lanes[0].state.rawValue : "gate").uppercased())
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundStyle(primaryColor)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(primaryColor.opacity(0.16), in: Capsule())
-            Spacer()
-            Text("\(lanes[0].bpm) BPM")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.65))
-            Button { onFocusJump(laneAgentIDs.first) } label: {
-                Label("瞬移焦点", systemImage: "scope").font(.system(size: 10, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .tint(primaryColor)
-        }
-        .padding(.horizontal, 8)
-    }
-
     private var footer: some View {
-        HStack {
+        HStack(spacing: 8) {
             if let activeGate {
-                Text("GATE \(activeGate.ruleID): \(activeGate.command)")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(Color(hex: "#FF6B6B"))
-                    .lineLimit(1)
-                Spacer()
+                Text(activeGate.command)
+                    .lineLimit(2)
+                    .foregroundStyle(ScopePalette.alarm)
+                    .help("\(activeGate.ruleID) · \(activeGate.command)")
+                Spacer(minLength: 2)
                 Button("拒绝") { onGateLocalDecision(.deny) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .tint(.red)
+                    .buttonStyle(ScopeKeyStyle(active: true, tint: ScopePalette.alarm))
             } else {
                 Text(pulse.msg)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
-                Spacer()
-                HStack(spacing: 3) {
+                    .foregroundStyle(ScopePalette.muted)
+                Spacer(minLength: 4)
+                HStack(spacing: 4) {
                     ForEach(0..<6, id: \.self) { index in
-                        let code = index < pulse.dots.count ? pulse.dots[index] : 0
-                        Circle().fill(dotColor(for: code)).frame(width: 4.5, height: 4.5)
+                        let code = pulse.dots.indices.contains(index) ? pulse.dots[index] : 0
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(dotColor(for: code))
+                            .frame(width: 6, height: 4)
                     }
                 }
+                .accessibilityHidden(true)
             }
         }
+        .font(ScopePalette.silk)
         .padding(.horizontal, 8)
+        .frame(minHeight: 23)
+        .background(Color(hex: "#091316"))
     }
 
     private func dotColor(for code: Int) -> Color {
         switch code {
-        case 1: return Color(hex: "#38BDF8")
-        case 2: return Color(hex: "#10B981")
-        case 3: return Color(hex: "#F59E0B")
-        case 4: return Color(hex: "#EF4444")
-        default: return .white.opacity(0.14)
+        case 1: Color(hex: "#6BA9B0")
+        case 2: ScopePalette.phosphor
+        case 3: ScopePalette.amber
+        case 4: ScopePalette.alarm
+        default: ScopePalette.edge
         }
     }
 
-    private func drawGrid(in context: GraphicsContext, size: CGSize, showGrid: Bool) {
-        var minor = Path()
-        var major = Path()
-        func addLine(from start: CGPoint, to end: CGPoint, isMajor: Bool) {
-            if isMajor {
-                major.move(to: start)
-                major.addLine(to: end)
-            } else {
-                minor.move(to: start)
-                minor.addLine(to: end)
-            }
-        }
-        let baseline = size.height * 68 / 104
-        addLine(from: CGPoint(x: 0, y: baseline), to: CGPoint(x: size.width, y: baseline), isMajor: true)
-        if showGrid {
-            for x in stride(from: 8, to: 320, by: 8) {
-                let px = CGFloat(x) / 320 * size.width
-                addLine(from: CGPoint(x: px, y: 0), to: CGPoint(x: px, y: size.height), isMajor: x.isMultiple(of: 32))
-            }
-            let logicalHeight = 104 / lanes.count
-            for y in stride(from: 8, to: logicalHeight, by: 8) {
-                let py = CGFloat(y) / CGFloat(logicalHeight) * size.height
-                addLine(from: CGPoint(x: 0, y: py), to: CGPoint(x: size.width, y: py), isMajor: y.isMultiple(of: 32))
-            }
-        }
-        context.stroke(minor, with: .color(Color(hex: "#060C10")), lineWidth: 0.5)
-        context.stroke(major, with: .color(Color(hex: "#0C161C")), lineWidth: 0.5)
-    }
+    private var graticule: some View {
+        Canvas { context, size in
+            let rowHeight = size.height / CGFloat(lanes.count)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: "#040D10")))
+            for row in 0..<lanes.count {
+                let top = CGFloat(row) * rowHeight
+                let baseline = top + rowHeight * 68 / 104
+                var divisions = Path()
+                var crosshair = Path()
+                var scanlines = Path()
+                let pitch = size.width / 10
+                let axisX = size.width / 2
 
-    private func drawSeparators(in context: GraphicsContext, size: CGSize, laneHeight: CGFloat) {
-        var path = Path()
-        for row in 1..<lanes.count {
-            let y = CGFloat(row) * laneHeight
-            path.move(to: CGPoint(x: 0, y: y))
-            path.addLine(to: CGPoint(x: size.width, y: y))
+                for line in 0...10 {
+                    let x = CGFloat(line) * pitch
+                    divisions.move(to: CGPoint(x: x, y: top))
+                    divisions.addLine(to: CGPoint(x: x, y: top + rowHeight))
+                }
+                for line in 0..<5 {
+                    let y = top + CGFloat(line) * rowHeight / 5
+                    divisions.move(to: CGPoint(x: 0, y: y))
+                    divisions.addLine(to: CGPoint(x: size.width, y: y))
+                }
+                crosshair.move(to: CGPoint(x: axisX, y: top))
+                crosshair.addLine(to: CGPoint(x: axisX, y: top + rowHeight))
+                crosshair.move(to: CGPoint(x: 0, y: baseline))
+                crosshair.addLine(to: CGPoint(x: size.width, y: baseline))
+                for tick in 1..<50 {
+                    let x = Double(tick) * pitch / 5
+                    let length = tick.isMultiple(of: 5) ? 3.0 : 1.5
+                    crosshair.move(to: CGPoint(x: x, y: baseline - length))
+                    crosshair.addLine(to: CGPoint(x: x, y: baseline + length))
+                }
+                for tick in 1..<20 {
+                    let y = top + Double(tick) * rowHeight / 20
+                    let length = tick.isMultiple(of: 4) ? 3.0 : 1.5
+                    crosshair.move(to: CGPoint(x: axisX - length, y: y))
+                    crosshair.addLine(to: CGPoint(x: axisX + length, y: y))
+                }
+                for y in stride(from: top + 1, to: top + rowHeight, by: 3) {
+                    scanlines.move(to: CGPoint(x: 0, y: y))
+                    scanlines.addLine(to: CGPoint(x: size.width, y: y))
+                }
+                context.stroke(divisions, with: .color(ScopePalette.edge.opacity(0.64)), lineWidth: 0.65)
+                context.stroke(crosshair, with: .color(Color(hex: "#518C83").opacity(0.63)), lineWidth: 0.65)
+                context.stroke(scanlines, with: .color(.black.opacity(0.37)), lineWidth: 0.65)
+            }
         }
-        context.stroke(path, with: .color(Color(hex: "#0C161C")),
-                       style: StrokeStyle(lineWidth: 0.75, dash: [3, 4]))
+        .accessibilityHidden(true)
     }
 
     private func drawTrace(_ signal: ECGSignal, color: Color, in context: GraphicsContext, size: CGSize) {
+        let eraseWidth = 10 / displayScale
+        guard size.width > eraseWidth else { return }
         let scaleX = size.width / ECGSignal.width
+        let headX = signal.headX * scaleX
+        let erase = CGRect(x: headX, y: 0, width: eraseWidth, height: size.height)
+        context.fill(Path(erase), with: .color(.black))
+        if erase.maxX > size.width {
+            context.fill(Path(erase.offsetBy(dx: -size.width, dy: 0)), with: .color(.black))
+        }
+
         func point(x: Double, distance: Double) -> CGPoint {
             let position = (68 - signal.deflection(pixelsBehindHead: distance) * 56) / 104
             return CGPoint(x: x * scaleX, y: min(max(position, 4.0 / 104), 99.0 / 104) * size.height)
@@ -230,32 +264,33 @@ struct ECGStripView: View {
         let head = point(x: signal.headX, distance: 0)
         let bandCount = 8
         var paths = Array(repeating: Path(), count: bandCount)
-        var previous: CGPoint?
-        for step in 0...310 {
-            let distance = Double(step)
-            let position = signal.headX - distance
-            let current = point(x: position < 0 ? position + ECGSignal.width : position, distance: distance)
-            if let previous, previous.x > current.x {
-                let band = min(step * bandCount / 311, bandCount - 1)
+        var previous = head
+        let traceLength = ECGSignal.width - eraseWidth / scaleX
+        for step in 1...Int(traceLength.rounded(.up)) {
+            let distance = min(Double(step), traceLength)
+            let x = signal.headX - distance
+            let current = point(x: x < 0 ? x + ECGSignal.width : x, distance: distance)
+            if previous.x > current.x {
+                let band = min(Int(distance / traceLength * Double(bandCount)), bandCount - 1)
                 paths[band].move(to: previous)
                 paths[band].addLine(to: current)
             }
             previous = current
         }
         for (band, path) in paths.enumerated().reversed() {
-            let fade = pow(0.72, Double(band))
-            context.stroke(path, with: .color(color.opacity(fade * 0.25)),
-                           style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
+            let fade = pow(0.80, Double(band))
+            context.stroke(path, with: .color(color.opacity(fade * 0.23)),
+                           style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
             context.stroke(path, with: .color(color.opacity(fade)),
-                           style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+                           style: StrokeStyle(lineWidth: 1.45, lineCap: .round))
             if band == 0 {
-                context.stroke(path, with: .color(.white.opacity(0.82)),
+                context.stroke(path, with: .color(.white.opacity(0.75)),
                                style: StrokeStyle(lineWidth: 0.65, lineCap: .round))
             }
         }
-        context.fill(Path(ellipseIn: CGRect(x: head.x - 2.6, y: head.y - 2.6, width: 5.2, height: 5.2)),
-                     with: .color(color.opacity(0.42)))
-        context.fill(Path(ellipseIn: CGRect(x: head.x - 1.25, y: head.y - 1.25, width: 2.5, height: 2.5)),
+        context.fill(Path(ellipseIn: CGRect(x: head.x - 3, y: head.y - 3, width: 6, height: 6)),
+                     with: .color(color.opacity(0.44)))
+        context.fill(Path(ellipseIn: CGRect(x: head.x - 1.35, y: head.y - 1.35, width: 2.7, height: 2.7)),
                      with: .color(.white))
     }
 }
