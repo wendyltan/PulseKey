@@ -2,195 +2,149 @@ import AppKit
 import PulseKeyCore
 import SwiftUI
 
-enum PulseKeyTab: String, CaseIterable, Identifiable {
-    case agents = "Agents"
-    case live = "Live"
-    case guardRules = "Guard"
-    case hardware = "Hardware"
-
-    var id: String { rawValue }
+private enum PulseKeyTab: String, CaseIterable {
+    case live = "LIVE"
+    case agents = "AGENTS"
+    case guardRules = "GUARD"
+    case hardware = "HW"
 }
 
 struct PulseKeyPopoverView: View {
     let store: PulseKeyStore
     let onPopOut: () -> Void
-    @State private var selectedTab: PulseKeyTab = .agents
+    @State private var selectedTab: PulseKeyTab = .live
     @State private var showProcessPicker = false
     @State private var isWindowVisible = false
 
     var body: some View {
-        VStack(spacing: 10) {
-            HardwareHeaderBar(store: store, isVisible: isWindowVisible, onPopOut: onPopOut)
-
-            ECGStripView(
-                pulse: store.latestPulse,
-                laneAgentIDs: store.laneAgentIDs,
-                activeGate: store.activeGate,
-                isVisible: isWindowVisible,
-                isHardwareOnline: store.connectionStatus == .connected || store.connectionStatus == .gatePending,
-                onFocusJump: { store.triggerFocusJump(agentID: $0) },
-                onGateLocalDecision: { store.resolveActiveGateLocally($0) }
-            )
-
-            Picker("", selection: $selectedTab) {
-                ForEach(PulseKeyTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+        VStack(spacing: 8) {
+            ScopeHeader(store: store) {
+                Button(action: onPopOut) {
+                    Image(systemName: "macwindow.on.rectangle")
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+                .buttonStyle(ScopeKeyStyle())
+                .help("弹出悬浮窗")
+                .accessibilityLabel("弹出悬浮窗")
 
-            Group {
-                switch selectedTab {
-                case .agents:
-                    AgentsTabView(store: store, showProcessPicker: $showProcessPicker)
-                case .live:
-                    LiveConsoleView(store: store, isVisible: isWindowVisible)
-                case .guardRules:
-                    GuardTabView(store: store)
-                case .hardware:
-                    HardwareTabView(store: store)
+                Button { NSApplication.shared.terminate(nil) } label: {
+                    Image(systemName: "power")
                 }
+                .buttonStyle(ScopeKeyStyle())
+                .help("退出 PulseKey")
+                .accessibilityLabel("退出 PulseKey")
             }
-            .frame(height: 320, alignment: .top)
-            .frame(maxWidth: .infinity)
+
+            ScopeDisplay(store: store, isVisible: isWindowVisible)
+
+            ScopeKeyBank(options: PulseKeyTab.allCases, selection: selectedTab,
+                         onSelect: { selectedTab = $0 }) { tab in
+                Text(tab.rawValue)
+            }
+            .accessibilityLabel("面板模式")
+
+            switch selectedTab {
+            case .live:
+                LiveConsoleView(store: store, isVisible: isWindowVisible)
+            case .agents:
+                AgentsTabView(store: store, showProcessPicker: $showProcessPicker)
+            case .guardRules:
+                GuardTabView(store: store)
+            case .hardware:
+                HardwareTabView(store: store)
+            }
         }
-        .padding(12)
-        .frame(width: 440)
-        .background(.ultraThinMaterial)
-        .background(WindowVisibility { visible in
+        .modifier(ScopeChassis())
+        .frame(width: 468)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(PopoverWindowVisibility { isWindowVisible = $0 })
+        .onChange(of: isWindowVisible && selectedTab == .live) { _, visible in
             store.setConsoleVisible(visible, on: .popover)
-            if isWindowVisible != visible { isWindowVisible = visible }
-        })
-        .onChange(of: isWindowVisible && showProcessPicker) { _, isVisible in
-            store.setProcessPickerVisible(isVisible)
+        }
+        .onChange(of: isWindowVisible && selectedTab == .agents && showProcessPicker) { _, visible in
+            store.setProcessPickerVisible(visible)
         }
         .onDisappear {
+            store.setConsoleVisible(false, on: .popover)
             store.setProcessPickerVisible(false)
         }
     }
 }
 
-private struct HardwareHeaderBar: View {
+struct ScopeHeader<Actions: View>: View {
     let store: PulseKeyStore
-    let isVisible: Bool
-    let onPopOut: () -> Void
+    @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         HStack(spacing: 8) {
-            PulseDot(
-                color: statusColor,
-                isAnimating: isVisible && (store.connectionStatus == .connected || store.connectionStatus == .gatePending)
-            )
-
             Text("PulseKey")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                .tracking(-0.65)
+                .accessibilityAddTraits(.isHeader)
 
-            Text(store.connectionStatus.badgeLabel)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(statusColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(statusColor.opacity(0.14), in: Capsule())
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 5, height: 5)
+                    .shadow(color: statusColor.opacity(0.5), radius: 3)
+                Text(store.connectionStatus.badgeLabel)
+                    .font(ScopePalette.silk)
+                    .foregroundStyle(statusColor)
+            }
+            .accessibilityElement(children: .combine)
 
-            Spacer()
+            Spacer(minLength: 2)
 
             if store.connectionStatus == .frozen || !store.frozenTargets.isEmpty {
-                Button {
-                    store.requestEmergencyUnfreezeWithAuth()
-                } label: {
+                Button { store.requestEmergencyUnfreezeWithAuth() } label: {
                     Label("解冻", systemImage: "touchid")
-                        .font(.system(size: 11, weight: .medium))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .tint(.orange)
+                .buttonStyle(ScopeKeyStyle(active: true, tint: ScopePalette.amber))
             }
 
-            Button(action: onPopOut) {
-                Label("弹出悬浮窗", systemImage: "macwindow.on.rectangle")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                Image(systemName: "power")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("退出 PulseKey")
+            actions()
         }
     }
 
     private var statusColor: Color {
         switch store.connectionStatus {
-        case .connected: return .green
-        case .frozen: return .orange
-        case .gatePending: return .red
-        case .offline: return .secondary
+        case .connected: ScopePalette.phosphor
+        case .frozen: ScopePalette.amber
+        case .gatePending: ScopePalette.alarm
+        case .offline: ScopePalette.muted
         }
     }
 }
 
-private struct PulseDot: View {
-    let color: Color
-    let isAnimating: Bool
-    @State private var expanded = false
+struct ScopeDisplay: View {
+    let store: PulseKeyStore
+    let isVisible: Bool
+    var minimumTraceHeight: CGFloat = 0
 
     var body: some View {
-        ZStack {
-            if isAnimating {
-                Circle()
-                    .fill(color.opacity(0.35))
-                    .frame(width: 14, height: 14)
-                    .scaleEffect(expanded ? 1.25 : 0.7)
-                    .opacity(expanded ? 0.15 : 0.7)
-            }
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-        }
-        .frame(width: 14, height: 14)
-        .onChange(of: isAnimating, initial: true) { _, isAnimating in
-            if isAnimating {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    expanded = true
-                }
-            } else {
-                expanded = false
-            }
-        }
+        ECGStripView(
+            pulse: store.latestPulse,
+            laneAgentIDs: store.laneAgentIDs,
+            activeGate: store.activeGate,
+            isVisible: isVisible,
+            isHardwareOnline: store.connectionStatus == .connected || store.connectionStatus == .gatePending,
+            onFocusJump: { store.triggerFocusJump(agentID: $0) },
+            onGateLocalDecision: { store.resolveActiveGateLocally($0) },
+            minimumTraceHeight: minimumTraceHeight
+        )
     }
 }
 
-// MARK: - Agents Tab
+// MARK: - Agents
 
 private struct AgentsTabView: View {
     let store: PulseKeyStore
     @Binding var showProcessPicker: Bool
 
     var body: some View {
-        VStack(spacing: 8) {
-            if store.preferences.enrolledAgents.isEmpty {
-                Spacer()
-                Button {
-                    showProcessPicker = true
-                } label: {
-                    Label("添加进程 / 应用", systemImage: "plus")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .popover(isPresented: $showProcessPicker, arrowEdge: .bottom) {
-                    ProcessPickerPopover(store: store)
-                }
-                Spacer()
-            } else {
-                ScrollView {
-                    VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
+            if !store.preferences.enrolledAgents.isEmpty {
+                ScopeScroll(limit: 190) {
+                    VStack(spacing: 1) {
                         ForEach(store.preferences.enrolledAgents) { agent in
                             AgentRow(
                                 agent: agent,
@@ -203,20 +157,23 @@ private struct AgentsTabView: View {
                         }
                     }
                 }
+            }
 
-                HStack {
-                    Button {
-                        showProcessPicker = true
-                    } label: {
-                        Label("添加进程 / 应用", systemImage: "plus")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .popover(isPresented: $showProcessPicker, arrowEdge: .bottom) {
-                        ProcessPickerPopover(store: store)
-                    }
-                    Spacer()
+            HStack {
+                Button { showProcessPicker = true } label: {
+                    Label("添加进程 / 应用", systemImage: "plus")
+                }
+                .buttonStyle(ScopeKeyStyle(active: store.preferences.enrolledAgents.isEmpty || showProcessPicker))
+                .popover(isPresented: $showProcessPicker, arrowEdge: .bottom) {
+                    ProcessPickerPopover(store: store)
+                }
+
+                Spacer()
+
+                if store.preferences.enrolledAgents.isEmpty {
+                    Text("未添加进程")
+                        .font(ScopePalette.body)
+                        .foregroundStyle(ScopePalette.muted)
                 }
             }
         }
@@ -233,88 +190,71 @@ private struct AgentRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if let icon {
-                Image(nsImage: icon)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 20, height: 20)
-            } else {
-                Image(systemName: "terminal.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(agent.displayName)
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
-                    if let status = liveStatus {
-                        Text(status.state.rawValue)
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(stateColor(status.state))
-                    }
+            Group {
+                if let icon {
+                    Image(nsImage: icon).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "terminal").foregroundStyle(ScopePalette.muted)
                 }
-
-                MiniActivityBar(
-                    cpuPercent: liveStatus?.totalCPUPercent ?? 0,
-                    color: stateColor(liveStatus?.state ?? .idle)
-                )
             }
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
 
-            Spacer(minLength: 4)
-
-            Toggle("", isOn: Binding(get: { agent.isEnabled }, set: onToggle))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .labelsHidden()
+            Toggle(isOn: Binding(get: { agent.isEnabled }, set: onToggle)) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(agent.displayName).lineLimit(1)
+                        if let status = liveStatus {
+                            Text(status.state.rawValue.uppercased())
+                                .font(ScopePalette.silk)
+                                .foregroundStyle(stateColor)
+                        }
+                    }
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(ScopePalette.edge.opacity(0.65))
+                            Rectangle().fill(stateColor)
+                                .frame(width: geometry.size.width * activity)
+                        }
+                    }
+                    .frame(height: 2)
+                    .accessibilityHidden(true)
+                }
+            }
+            .toggleStyle(ScopeToggleStyle())
 
             Menu {
                 Button("移入排除列表", systemImage: "shield.slash", action: onMoveToExclusions)
                 Button("移除", systemImage: "trash", role: .destructive, action: onRemove)
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(.secondary)
+                Image(systemName: "ellipsis").font(ScopePalette.silk)
             }
             .menuStyle(.borderlessButton)
-            .frame(width: 20)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("管理 \(agent.displayName)")
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.vertical, 5)
+        .background(ScopePalette.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(ScopePalette.edge.opacity(0.55)).frame(height: 1) }
     }
 
-    private func stateColor(_ state: AgentState) -> Color {
-        switch state {
-        case .idle: return .cyan
-        case .running: return .green
-        case .waiting: return .orange
-        case .error: return .red
-        case .frozen: return .gray
+    private var activity: Double {
+        min(max((liveStatus?.totalCPUPercent ?? 0) / 100, 0), 1)
+    }
+
+    private var stateColor: Color {
+        switch liveStatus?.state ?? .idle {
+        case .idle, .frozen: ScopePalette.muted
+        case .running: ScopePalette.phosphor
+        case .waiting: ScopePalette.amber
+        case .error: ScopePalette.alarm
         }
     }
 }
 
-private struct MiniActivityBar: View {
-    let cpuPercent: Double
-    let color: Color
-
-    var body: some View {
-        GeometryReader { geo in
-            let ratio = min(max(cpuPercent / 100.0, 0.04), 1.0)
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.08))
-                Capsule()
-                    .fill(color)
-                    .frame(width: geo.size.width * ratio)
-            }
-        }
-        .frame(height: 4)
-    }
-}
-
-// MARK: - Guard Tab
+// MARK: - Guard
 
 private struct GuardTabView: View {
     let store: PulseKeyStore
@@ -325,291 +265,242 @@ private struct GuardTabView: View {
     @State private var showExclusions = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(
-                    "拔出即软冻结 (SIGSTOP / SIGCONT)",
-                    isOn: Binding(
-                        get: { store.preferences.unplugSoftFreezeEnabled },
-                        set: { store.setUnplugSoftFreeze($0) }
-                    )
-                )
-                .toggleStyle(.switch)
-                .font(.system(size: 11.5, weight: .medium))
+        ScopeScroll(limit: 285) {
+            VStack(alignment: .leading, spacing: 7) {
+                Toggle("拔出即软冻结 (SIGSTOP / SIGCONT)", isOn: Binding(
+                    get: { store.preferences.unplugSoftFreezeEnabled },
+                    set: { store.setUnplugSoftFreeze($0) }
+                ))
+                .toggleStyle(ScopeToggleStyle())
 
-                Divider()
+                Rectangle().fill(ScopePalette.edge).frame(height: 1)
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(spacing: 1) {
                     ForEach(PresetRuleID.allCases) { preset in
-                        Toggle(
-                            preset.displayName,
-                            isOn: Binding(
-                                get: { store.preferences.enabledPresetRuleIDs.contains(preset) },
-                                set: { store.togglePresetRule(preset, enabled: $0) }
-                            )
-                        )
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 11))
-                    }
-                }
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        TextField("规则名", text: $newRuleName)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11))
-                            .frame(width: 82)
-                        TextField("正则 e.g. DROP\\s+TABLE", text: $newRulePattern)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                        Button("添加") {
-                            regexError = store.addCustomRule(name: newRuleName, pattern: newRulePattern)
-                            if regexError == nil {
-                                newRuleName = ""
-                                newRulePattern = ""
-                            }
-                        }
-                        .controlSize(.small)
-                    }
-
-                    if let regexError {
-                        Text(regexError)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.red)
+                        Toggle(preset.displayName, isOn: Binding(
+                            get: { store.preferences.enabledPresetRuleIDs.contains(preset) },
+                            set: { store.togglePresetRule(preset, enabled: $0) }
+                        ))
+                        .toggleStyle(ScopeToggleStyle())
                     }
 
                     ForEach(store.preferences.customRules) { rule in
-                        HStack(spacing: 6) {
-                            Toggle(
-                                rule.name,
-                                isOn: Binding(
-                                    get: { rule.isEnabled },
-                                    set: { store.toggleCustomRule(rule.id, enabled: $0) }
-                                )
-                            )
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 11))
-                            Spacer()
-                            Text(rule.pattern)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Button {
-                                store.removeCustomRule(rule.id)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                                    .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Toggle(isOn: Binding(
+                                get: { rule.isEnabled },
+                                set: { store.toggleCustomRule(rule.id, enabled: $0) }
+                            )) {
+                                HStack(spacing: 6) {
+                                    Text(rule.name).lineLimit(1)
+                                    Text(rule.pattern)
+                                        .font(ScopePalette.silk)
+                                        .foregroundStyle(ScopePalette.muted)
+                                        .lineLimit(1)
+                                        .help(rule.pattern)
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .toggleStyle(ScopeToggleStyle())
+
+                            Button { store.removeCustomRule(rule.id) } label: {
+                                Image(systemName: "minus")
+                            }
+                            .buttonStyle(ScopeKeyStyle())
+                            .accessibilityLabel("移除规则 \(rule.name)")
                         }
                     }
                 }
 
-                Divider()
+                HStack(spacing: 6) {
+                    TextField("规则名", text: $newRuleName).textFieldStyle(.plain)
+                        .scopeField().frame(width: 82)
+                    TextField("正则表达式", text: $newRulePattern).textFieldStyle(.plain)
+                        .scopeField().font(.system(.body, design: .monospaced))
+                    Button("添加规则") {
+                        regexError = store.addCustomRule(name: newRuleName, pattern: newRulePattern)
+                        if regexError == nil {
+                            newRuleName = ""
+                            newRulePattern = ""
+                        }
+                    }
+                    .buttonStyle(ScopeKeyStyle())
+                }
+
+                if let regexError {
+                    Text(regexError).font(ScopePalette.body).foregroundStyle(ScopePalette.alarm)
+                }
 
                 DisclosureGroup("安全排除列表", isExpanded: $showExclusions) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            TextField("进程名", text: $newExclusionName)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11))
-                            Button("加入") {
-                                store.addUserExclusion(processName: newExclusionName)
-                                newExclusionName = ""
-                            }
-                            .controlSize(.small)
-                        }
-
-                        ForEach(store.preferences.userExclusions) { item in
-                            HStack {
-                                Text(item.processName)
-                                    .font(.system(size: 11, design: .monospaced))
-                                Spacer()
-                                Button {
-                                    store.removeUserExclusion(item.id)
-                                } label: {
-                                    Image(systemName: "xmark.circle")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        Text(store.systemProtectedNames.joined(separator: ", "))
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 4)
+                    exclusionList.padding(.top, 5)
                 }
-                .font(.system(size: 11.5, weight: .medium))
+                .font(ScopePalette.body)
 
+                Button { store.requestEmergencyUnfreezeWithAuth() } label: {
+                    Label("Touch ID / 密码应急解冻", systemImage: "touchid")
+                }
+                .buttonStyle(ScopeKeyStyle(tint: ScopePalette.amber))
+            }
+            .padding(.trailing, 2)
+        }
+    }
+
+    private var exclusionList: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                TextField("进程名", text: $newExclusionName).textFieldStyle(.plain).scopeField()
+                Button("加入") {
+                    store.addUserExclusion(processName: newExclusionName)
+                    newExclusionName = ""
+                }
+                .buttonStyle(ScopeKeyStyle())
+            }
+
+            ForEach(store.preferences.userExclusions) { item in
                 HStack {
-                    Button {
-                        store.requestEmergencyUnfreezeWithAuth()
-                    } label: {
-                        Label("Touch ID / 密码应急解冻", systemImage: "touchid")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Text(item.processName).font(ScopePalette.silk)
                     Spacer()
+                    Button { store.removeUserExclusion(item.id) } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(ScopeKeyStyle())
+                    .accessibilityLabel("移除排除项 \(item.processName)")
                 }
             }
-            .padding(.vertical, 2)
+
+            Text(store.systemProtectedNames.joined(separator: ", "))
+                .font(ScopePalette.silk)
+                .foregroundStyle(ScopePalette.muted)
         }
     }
 }
 
-// MARK: - Hardware Tab
+// MARK: - Hardware
 
 private struct HardwareTabView: View {
     let store: PulseKeyStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView {
-                settings
-            }
-            Divider()
-            HStack(spacing: 8) {
-                Button("测试峰值") {
-                    store.triggerPeakTest()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button("测试双轨心电") {
-                    store.triggerDualLaneTest()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("预览 HYD + SOL，持续 8 秒")
-
-                Button("测试高危闸门") {
-                    store.triggerGateSelfTest()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
+        VStack(alignment: .leading, spacing: 7) {
+            ScopeScroll(limit: 262) { settings }
+            Rectangle().fill(ScopePalette.edge).frame(height: 1)
+            HStack(spacing: 6) {
+                Text("CAL")
+                    .font(ScopePalette.silk)
+                    .foregroundStyle(ScopePalette.muted)
+                    .accessibilityLabel("自检")
                 Spacer()
+                Button("PEAK") { store.triggerPeakTest() }
+                    .help("测试峰值")
+                    .accessibilityLabel("测试峰值")
+                Button("DUAL") { store.triggerDualLaneTest() }
+                    .help("预览 HYD + SOL，持续 8 秒")
+                    .accessibilityLabel("测试双轨心电")
+                Button("GATE") { store.triggerGateSelfTest() }
+                    .help("测试高危闸门")
+                    .accessibilityLabel("测试高危闸门")
             }
+            .buttonStyle(ScopeKeyStyle())
         }
-        .padding(.vertical, 2)
     }
 
     private var settings: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Picker(
-                    "串口",
-                    selection: Binding(
-                        get: { store.connectedPortPath ?? store.availablePorts.first?.path ?? "" },
-                        set: { path in
-                            if !path.isEmpty {
-                                store.connectPort(path)
-                            }
-                        }
-                    )
-                ) {
-                    if store.availablePorts.isEmpty {
-                        Text("未发现 /dev/cu.usbmodem*").tag("")
-                    } else {
-                        ForEach(store.availablePorts) { port in
-                            Text(port.displayName).tag(port.path)
-                        }
-                    }
-                }
-                .font(.system(size: 11))
-
-                Button {
-                    store.refreshPorts()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .controlSize(.small)
-
-                if store.connectedPortPath != nil {
-                    Button("断开") {
-                        store.disconnectPort()
-                    }
-                    .controlSize(.small)
-                }
-            }
+        let hardware = store.preferences.hardware
+        return VStack(alignment: .leading, spacing: 6) {
+            portControls
 
             if let mac = store.deviceMAC {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Text("MAC \(mac)")
-                    if let fw = store.firmwareVersion {
-                        Text("FW \(fw)")
-                    }
-                    if let fps = store.boardFPS {
-                        Text("\(fps) FPS")
-                    }
+                    if let fw = store.firmwareVersion { Text("FW \(fw)") }
+                    if let fps = store.boardFPS { Text("\(fps) FPS") }
                 }
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .font(ScopePalette.silk)
+                .foregroundStyle(ScopePalette.muted)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("屏幕亮度")
-                        .font(.system(size: 11))
-                    Spacer()
-                    Text("\(store.preferences.hardware.brightness)%")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { Double(store.preferences.hardware.brightness) },
-                        set: { store.updateBrightness(Int($0.rounded())) }
-                    ),
-                    in: 10...100,
-                    step: 5
-                )
-            }
+            ScopeFader(title: "屏幕亮度", unit: "%", value: hardware.brightness,
+                       range: 10...100, step: 5, onChange: store.updateBrightness)
 
-            Toggle(
-                "RGB 心跳灯效 (GPIO38)",
-                isOn: Binding(
+            ScopeFader(title: "长按签核时长", unit: " ms", value: hardware.holdDurationMs,
+                       range: 500...2500, step: 100, onChange: store.updateHoldDurationMs)
+
+            HStack(spacing: 18) {
+                Toggle("RGB 心跳灯", isOn: Binding(
                     get: { store.preferences.hardware.rgbEnabled },
                     set: { store.updateRGBEnabled($0) }
-                )
-            )
-            .toggleStyle(.switch)
-            .font(.system(size: 11))
-
-            Toggle(
-                "ICU 心跳音效（滴声）",
-                isOn: Binding(
+                ))
+                Toggle("心跳音效", isOn: Binding(
                     get: { store.preferences.hardware.audioBeepEnabled },
                     set: { store.updateAudioBeepEnabled($0) }
-                )
-            )
-            .toggleStyle(.switch)
-            .font(.system(size: 11))
+                ))
+            }
+            .toggleStyle(ScopeToggleStyle())
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("长按签核时长")
-                        .font(.system(size: 11))
-                    Spacer()
-                    Text("\(store.preferences.hardware.holdDurationMs) ms")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text("音色").font(ScopePalette.body)
+                ScopeKeyBank(options: HeartbeatSoundPreset.allCases, selection: hardware.audioPreset,
+                             onSelect: store.updateHeartbeatSoundPreset) { preset in
+                    Text(preset.displayName)
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(store.preferences.hardware.holdDurationMs) },
-                        set: { store.updateHoldDurationMs(Int($0.rounded())) }
-                    ),
-                    in: 500...2500,
-                    step: 100
-                )
+                .accessibilityLabel("心跳音色")
+                Button { store.previewHeartbeatSound() } label: {
+                    Label("试听", systemImage: "speaker.wave.2")
+                }
+                .buttonStyle(ScopeKeyStyle())
+                .help("播放一次所选音色")
             }
         }
-        .padding(.vertical, 2)
+        .padding(.trailing, 2)
+    }
+
+    private var portControls: some View {
+        HStack(spacing: 6) {
+            Text("串口").font(ScopePalette.body)
+            if store.availablePorts.isEmpty {
+                Text(store.connectedPortPath ?? "未发现设备")
+                    .font(ScopePalette.silk)
+                    .foregroundStyle(ScopePalette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scopeField()
+            } else {
+                Menu {
+                    ForEach(store.availablePorts) { port in
+                        Button {
+                            store.connectPort(port.path)
+                        } label: {
+                            if port.path == store.connectedPortPath {
+                                Label(port.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(port.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(store.connectedPortPath ?? "选择设备")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.down")
+                    }
+                    .font(ScopePalette.silk)
+                    .scopeField()
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("选择串口")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Button { store.refreshPorts() } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(ScopeKeyStyle())
+            .help("重新扫描串口")
+            .accessibilityLabel("重新扫描串口")
+
+            if store.connectedPortPath != nil {
+                Button("断开") { store.disconnectPort() }.buttonStyle(ScopeKeyStyle())
+            }
+        }
     }
 }

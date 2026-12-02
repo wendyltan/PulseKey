@@ -14,7 +14,8 @@ struct PulseKeyMenuBarApp: App {
             PulseKeyPopoverView(store: store) { floatingConsole.show(store: store) }
         } label: {
             Image(systemName: menuBarSymbolName)
-                .symbolRenderingMode(.hierarchical)
+                .symbolRenderingMode(.monochrome)
+                .accessibilityLabel("PulseKey · \(store.connectionStatus.badgeLabel)")
         }
         .menuBarExtraStyle(.window)
     }

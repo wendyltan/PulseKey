@@ -25,6 +25,7 @@ public final class PulseKeyStore {
     public private(set) var authError: String?
 
     @ObservationIgnored private var isConsoleVisible = false
+    @ObservationIgnored private var heartbeatPreview: NSSound?
     private let coordinator: PulseKeyCoordinator
     private let exclusionPolicy = ExclusionPolicy()
 
@@ -203,6 +204,58 @@ public final class PulseKeyStore {
 
     public func updateAudioBeepEnabled(_ enabled: Bool) {
         coordinator.updateHardwarePreferences { $0.audioBeepEnabled = enabled }
+    }
+
+    func updateHeartbeatSoundPreset(_ preset: HeartbeatSoundPreset) {
+        coordinator.updateHardwarePreferences { $0.audioPreset = preset }
+    }
+
+    func previewHeartbeatSound() {
+        heartbeatPreview?.stop()
+        let preset = coordinator.currentPreferences().hardware.audioPreset
+        heartbeatPreview = NSSound(data: Self.heartbeatPreviewWAV(for: preset))
+        heartbeatPreview?.play()
+    }
+
+    // A one-shot PCM preview works independently of the heartbeat timer and USB.
+    static func heartbeatPreviewWAV(for preset: HeartbeatSoundPreset) -> Data {
+        let retro = preset == .retroClick
+        let sampleRate: UInt32 = 48_000
+        let duration = retro ? 0.014 : 0.020
+        let frameCount = Int(Double(sampleRate) * duration)
+        let pcmSize = UInt32(frameCount * MemoryLayout<Int16>.size)
+        var wav = Data("RIFF".utf8)
+
+        func appendLE<Integer: FixedWidthInteger>(_ value: Integer) {
+            var littleEndian = value.littleEndian
+            withUnsafeBytes(of: &littleEndian) { wav.append(contentsOf: $0) }
+        }
+
+        appendLE(36 + pcmSize)
+        wav.append(contentsOf: "WAVEfmt ".utf8)
+        appendLE(UInt32(16))         // PCM format chunk size
+        appendLE(UInt16(1))          // PCM
+        appendLE(UInt16(1))          // Mono
+        appendLE(sampleRate)
+        appendLE(sampleRate * 2)     // Bytes per second
+        appendLE(UInt16(2))          // Bytes per frame
+        appendLE(UInt16(16))         // Bits per sample
+        wav.append(contentsOf: "data".utf8)
+        appendLE(pcmSize)
+
+        let attack = retro ? 0.0005 : 0.0015
+        for frame in 0..<frameCount {
+            let time = Double(frame) / Double(sampleRate)
+            let rise = min(time / attack, 1)
+            let decay = max(time - attack, 0) / (Double(frameCount - 1) / Double(sampleRate) - attack)
+            let envelope = (0.5 - 0.5 * cos(.pi * rise)) * pow(0.5 + 0.5 * cos(.pi * decay), 2)
+            let phase = 2 * Double.pi * time
+            let tone = retro
+                ? exp(-time * 240) * (0.65 * sin(phase * 920) + 0.35 * sin(phase * 2_360))
+                : sin(phase * 1_560) + 0.06 * sin(phase * 3_120)
+            appendLE(Int16((0.10 * envelope * tone * Double(Int16.max)).rounded()))
+        }
+        return wav
     }
 
     public func updateHoldDurationMs(_ ms: Int) {
