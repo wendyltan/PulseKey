@@ -140,6 +140,19 @@ public struct UserExclusionEntry: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// Heartbeat sound preset for optional Mac audio feedback.
+public enum HeartbeatSoundPreset: String, CaseIterable, Codable, Equatable, Sendable {
+    case retroClick
+    case icuBeep
+
+    public var displayName: String {
+        switch self {
+        case .retroClick: return "复古哒声"
+        case .icuBeep: return "监护哔声"
+        }
+    }
+}
+
 /// Hardware configuration synced to the ESP32-S3 via `cfg`.
 public struct HardwareConfig: Codable, Equatable, Sendable {
     public var brightness: Int
@@ -148,6 +161,7 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
     public var preferredPortPath: String?
     public var boundDeviceMAC: String?
     public var audioBeepEnabled: Bool
+    public var audioPreset: HeartbeatSoundPreset
 
     public init(
         brightness: Int = 80,
@@ -155,7 +169,8 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
         holdDurationMs: Int = 1000,
         preferredPortPath: String? = nil,
         boundDeviceMAC: String? = nil,
-        audioBeepEnabled: Bool = false
+        audioBeepEnabled: Bool = false,
+        audioPreset: HeartbeatSoundPreset = .retroClick
     ) {
         self.brightness = min(max(brightness, 10), 100)
         self.rgbEnabled = rgbEnabled
@@ -163,6 +178,7 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
         self.preferredPortPath = preferredPortPath
         self.boundDeviceMAC = boundDeviceMAC
         self.audioBeepEnabled = audioBeepEnabled
+        self.audioPreset = audioPreset
     }
 
     public init(from decoder: Decoder) throws {
@@ -173,6 +189,7 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
         preferredPortPath = try values.decodeIfPresent(String.self, forKey: .preferredPortPath)
         boundDeviceMAC = try values.decodeIfPresent(String.self, forKey: .boundDeviceMAC)
         audioBeepEnabled = try values.decodeIfPresent(Bool.self, forKey: .audioBeepEnabled) ?? false
+        audioPreset = try values.decodeIfPresent(HeartbeatSoundPreset.self, forKey: .audioPreset) ?? .retroClick
     }
 }
 
