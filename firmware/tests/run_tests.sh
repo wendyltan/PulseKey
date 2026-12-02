@@ -8,6 +8,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 \
   -I"$MAIN_DIR" \
   "$SCRIPT_DIR/test_firmware_logic.c" \
   "$MAIN_DIR/protocol.c" \
+  "$MAIN_DIR/session_sm.c" \
   "$MAIN_DIR/ecg_synth.c" \
   "$MAIN_DIR/font_bitmap.c" \
   "$MAIN_DIR/ui_renderer.c" \

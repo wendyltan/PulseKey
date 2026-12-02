@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "protocol.c"
+        "session_sm.c"
         "ecg_synth.c"
         "font_bitmap.c"
         "display_driver.c"

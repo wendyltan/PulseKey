@@ -4,6 +4,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
@@ -14,6 +15,7 @@
 #include "display_driver.h"
 #include "protocol.h"
 #include "rgb_led.h"
+#include "session_sm.h"
 #include "ui_renderer.h"
 
 static const char *TAG = "pulsekey";
@@ -21,17 +23,16 @@ static const char *TAG = "pulsekey";
 typedef struct {
     SemaphoreHandle_t lock;
     ui_view_state_t view;
+    pk_session_sm_t session;
 
     uint8_t brightness;
     bool rgb_enabled;
     uint16_t hold_ms;
 
-    uint32_t last_pulse_ms;
     uint32_t gate_start_ms;
     uint32_t gate_timeout_ms;
     uint32_t gate_generation;
 
-    bool ever_received_host_msg;
     uint16_t measured_fps;
 } app_state_t;
 
@@ -82,6 +83,7 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
     }
 
     uint32_t now = uptime_ms();
+    bool send_hello_now = false;
     bool send_pong_now = false;
     int64_t pong_ts = 0;
     uint16_t fps_snapshot = TARGET_FPS;
@@ -89,7 +91,10 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
     uint8_t new_brightness = 80;
 
     xSemaphoreTake(s_app.lock, portMAX_DELAY);
-    s_app.ever_received_host_msg = true;
+    send_hello_now = pk_session_sm_on_host_msg(&s_app.session,
+                                               msg.type == PK_MSG_PING,
+                                               msg.type == PK_MSG_PULSE,
+                                               now);
 
     switch (msg.type) {
     case PK_MSG_PULSE: {
@@ -102,7 +107,6 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
         if (p->has_dots) memcpy(s_app.view.dots, p->dots, sizeof(s_app.view.dots));
         if (p->has_msg) memcpy(s_app.view.msg, p->msg, sizeof(s_app.view.msg));
         s_app.view.online = true;
-        s_app.last_pulse_ms = now;
         break;
     }
     case PK_MSG_GATE: {
@@ -157,6 +161,9 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
     if (apply_brightness) {
         display_set_brightness(new_brightness);
     }
+    if (send_hello_now) {
+        send_hello();
+    }
     if (send_pong_now) {
         char buf[96];
         size_t n = pk_format_pong(buf, sizeof(buf), pong_ts, fps_snapshot);
@@ -169,29 +176,17 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
 static void comms_task(void *arg)
 {
     (void)arg;
-    bool prev_conn = false;
-    uint32_t last_hello_ms = 0;
 
     while (1) {
         bool conn = cdc_transport_is_connected();
         uint32_t now = uptime_ms();
 
-        bool need_hello = false;
-        if (conn && !prev_conn) {
-            need_hello = true;
-        } else if (conn && (now - last_hello_ms) >= HELLO_RETRY_INTERVAL_MS) {
-            xSemaphoreTake(s_app.lock, portMAX_DELAY);
-            bool ever_rx = s_app.ever_received_host_msg;
-            xSemaphoreGive(s_app.lock);
-            if (!ever_rx) {
-                need_hello = true;
-            }
-        }
-        prev_conn = conn;
+        xSemaphoreTake(s_app.lock, portMAX_DELAY);
+        bool need_hello = pk_session_sm_should_send_hello(&s_app.session, conn, now, HELLO_RETRY_INTERVAL_MS);
+        xSemaphoreGive(s_app.lock);
 
         if (need_hello) {
             send_hello();
-            last_hello_ms = now;
         }
 
         cdc_transport_poll_lines(handle_host_line, NULL, 10);
@@ -201,8 +196,17 @@ static void comms_task(void *arg)
 static void render_task(void *arg)
 {
     (void)arg;
-    ui_renderer_t ui;
-    ui_renderer_init(&ui);
+    // Allocate ui_renderer_t (~33.9KB trail buffer) in internal SRAM heap, never on FreeRTOS task stack
+    ui_renderer_t *ui = (ui_renderer_t *)heap_caps_calloc(1, sizeof(ui_renderer_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!ui) {
+        ui = (ui_renderer_t *)calloc(1, sizeof(ui_renderer_t));
+    }
+    if (!ui) {
+        ESP_LOGE(TAG, "Failed to allocate ui_renderer_t");
+        vTaskDelete(NULL);
+        return;
+    }
+    ui_renderer_init(ui);
 
     uint64_t prev_us = (uint64_t)esp_timer_get_time();
     uint32_t fps_window_start_ms = uptime_ms();
@@ -227,8 +231,8 @@ static void render_task(void *arg)
 
         xSemaphoreTake(s_app.lock, portMAX_DELAY);
 
-        // Revert cleanly to 62 BPM ice-blue standby if host telemetry stops
-        if (s_app.view.online && (now_ms - s_app.last_pulse_ms) >= HOST_TELEMETRY_TIMEOUT_MS) {
+        // Revert cleanly to 62 BPM ice-blue standby if host telemetry stops & reset handshake
+        if (pk_session_sm_check_timeout(&s_app.session, now_ms, HOST_TELEMETRY_TIMEOUT_MS)) {
             apply_standby_defaults(&s_app.view);
         }
 
@@ -295,11 +299,11 @@ static void render_task(void *arg)
 
         uint16_t *fb = display_get_back_buffer();
         int y0 = 0, y1 = LCD_HEIGHT;
-        ui_renderer_render(&ui, fb, &view_copy, dt_sec, now_ms, &y0, &y1);
+        ui_renderer_render(ui, fb, &view_copy, dt_sec, now_ms, &y0, &y1);
         display_present_rows(y0, y1);
 
         rgb_led_update(rgb_en, view_copy.gate_active, view_copy.state,
-                       view_copy.color, ui.ecg.r_flash, now_ms);
+                       view_copy.color, ui->ecg.r_flash, now_ms);
 
         frames_in_window++;
         if (now_ms - fps_window_start_ms >= 1000) {
@@ -325,6 +329,7 @@ void app_main(void)
 
     memset(&s_app, 0, sizeof(s_app));
     s_app.lock = xSemaphoreCreateMutex();
+    pk_session_sm_init(&s_app.session);
     s_app.brightness = 80;
     s_app.rgb_enabled = true;
     s_app.hold_ms = 1000;
@@ -340,6 +345,6 @@ void app_main(void)
     button_input_init();
     cdc_transport_init();
 
-    xTaskCreatePinnedToCore(comms_task, "pk_comms", 4096, NULL, 4, NULL, 0);
-    xTaskCreatePinnedToCore(render_task, "pk_render", 6144, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(comms_task, "pk_comms", 6144, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(render_task, "pk_render", 8192, NULL, 5, NULL, 1);
 }

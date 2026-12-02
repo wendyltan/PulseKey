@@ -32,7 +32,19 @@ static int s_back_idx = 0;
 
 static uint16_t *s_dma_buf[2] = {NULL, NULL};
 static SemaphoreHandle_t s_dma_done_sem = NULL;
-static bool s_dma_in_flight = false;
+static int s_dma_idx = 0;
+static int s_dma_pending = 0;
+
+static void wait_one_dma_slot(void)
+{
+    if (s_dma_pending > 0 && s_dma_done_sem) {
+        if (xSemaphoreTake(s_dma_done_sem, pdMS_TO_TICKS(200)) == pdTRUE) {
+            s_dma_pending--;
+        } else {
+            s_dma_pending = 0;
+        }
+    }
+}
 
 static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t panel_io,
                                           esp_lcd_panel_io_event_data_t *edata,
@@ -93,11 +105,13 @@ bool display_driver_init(void)
 {
     backlight_init();
 
-    s_dma_done_sem = xSemaphoreCreateBinary();
+    s_dma_done_sem = xSemaphoreCreateCounting(2, 0);
     if (!s_dma_done_sem) {
         ESP_LOGE(TAG, "Failed to create DMA semaphore");
         return false;
     }
+    s_dma_idx = 0;
+    s_dma_pending = 0;
 
     size_t fb_bytes = (size_t)LCD_WIDTH * LCD_HEIGHT * sizeof(uint16_t);
     s_fb[0] = alloc_frame_buffer(fb_bytes);
@@ -147,9 +161,8 @@ bool display_driver_init(void)
 
     // Flush clean black screen before enabling display and backlight
     display_present_rows(0, LCD_HEIGHT);
-    if (s_dma_in_flight) {
-        xSemaphoreTake(s_dma_done_sem, pdMS_TO_TICKS(100));
-        s_dma_in_flight = false;
+    while (s_dma_pending > 0) {
+        wait_one_dma_slot();
     }
 
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel, true));
@@ -193,31 +206,20 @@ void display_present_rows(int y_start, int y_end)
     // Swap back index immediately so next frame renders into the opposite buffer cleanly
     s_back_idx ^= 1;
 
-    int dma_idx = 0;
+    // True 2-slot ping-pong DMA pipeline: only wait when reusing a still-busy slot
     for (int y = y_start; y < y_end; y += DMA_STRIP_ROWS) {
         int rows = y_end - y;
         if (rows > DMA_STRIP_ROWS) rows = DMA_STRIP_ROWS;
 
-        // Wait for any previous DMA chunk using this ping-pong slot before overwriting
-        if (s_dma_in_flight) {
-            xSemaphoreTake(s_dma_done_sem, pdMS_TO_TICKS(100));
-            s_dma_in_flight = false;
+        while (s_dma_pending >= 2) {
+            wait_one_dma_slot();
         }
 
-        bswap_copy_pixels(s_dma_buf[dma_idx], &front[y * LCD_WIDTH], (size_t)rows * LCD_WIDTH);
-        s_dma_in_flight = true;
-        esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_WIDTH, y + rows, s_dma_buf[dma_idx]);
-        dma_idx ^= 1;
+        bswap_copy_pixels(s_dma_buf[s_dma_idx], &front[y * LCD_WIDTH], (size_t)rows * LCD_WIDTH);
+        s_dma_pending++;
+        if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_WIDTH, y + rows, s_dma_buf[s_dma_idx]) != ESP_OK) {
+            s_dma_pending--;
+        }
+        s_dma_idx ^= 1;
     }
-
-    if (s_dma_in_flight) {
-        xSemaphoreTake(s_dma_done_sem, pdMS_TO_TICKS(100));
-        s_dma_in_flight = false;
-    }
-
-    // Keep back buffer synchronized on top/bottom bars so partial scope updates preserve them
-    memcpy(s_fb[s_back_idx], front, (size_t)LCD_WIDTH * UI_TOP_BAR_H * sizeof(uint16_t));
-    memcpy(&s_fb[s_back_idx][UI_BOT_BAR_Y * LCD_WIDTH],
-           &front[UI_BOT_BAR_Y * LCD_WIDTH],
-           (size_t)LCD_WIDTH * UI_BOT_BAR_H * sizeof(uint16_t));
 }

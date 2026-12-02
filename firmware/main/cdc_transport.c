@@ -3,6 +3,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
 
@@ -51,27 +52,40 @@ void cdc_transport_poll_lines(cdc_line_cb_t cb, void *ctx, uint32_t wait_ms)
     }
 
     uint8_t chunk[128];
-    int n = usb_serial_jtag_read_bytes(chunk, sizeof(chunk), pdMS_TO_TICKS(wait_ms));
-    for (int i = 0; i < n; i++) {
-        char ch = (char)chunk[i];
-        if (ch == '\n') {
-            if (!s_rx_overflow && s_rx_pos > 0) {
-                while (s_rx_pos > 0 && s_rx_line[s_rx_pos - 1] == '\r') {
-                    s_rx_pos--;
+    int reads = 0;
+    while (reads < 8) {
+        TickType_t ticks = (reads == 0) ? pdMS_TO_TICKS(wait_ms) : 0;
+        int n = usb_serial_jtag_read_bytes(chunk, sizeof(chunk), ticks);
+        if (n <= 0) {
+            break;
+        }
+        for (int i = 0; i < n; i++) {
+            char ch = (char)chunk[i];
+            if (ch == '\n') {
+                if (!s_rx_overflow && s_rx_pos > 0) {
+                    while (s_rx_pos > 0 && s_rx_line[s_rx_pos - 1] == '\r') {
+                        s_rx_pos--;
+                    }
+                    s_rx_line[s_rx_pos] = '\0';
+                    if (s_rx_pos > 0 && cb) {
+                        cb(s_rx_line, s_rx_pos, ctx);
+                    }
                 }
-                s_rx_line[s_rx_pos] = '\0';
-                if (s_rx_pos > 0 && cb) {
-                    cb(s_rx_line, s_rx_pos, ctx);
+                s_rx_pos = 0;
+                s_rx_overflow = false;
+            } else if (!s_rx_overflow) {
+                if (s_rx_pos < PK_MAX_LINE_BYTES) {
+                    s_rx_line[s_rx_pos++] = ch;
+                } else {
+                    s_rx_overflow = true;
                 }
-            }
-            s_rx_pos = 0;
-            s_rx_overflow = false;
-        } else if (!s_rx_overflow) {
-            if (s_rx_pos < PK_MAX_LINE_BYTES) {
-                s_rx_line[s_rx_pos++] = ch;
-            } else {
-                s_rx_overflow = true;
             }
         }
+        reads++;
+        if (n < (int)sizeof(chunk)) {
+            break;
+        }
+        // Yield after draining a full chunk so IDLE0 WDT is never starved under burst RX
+        taskYIELD();
     }
 }

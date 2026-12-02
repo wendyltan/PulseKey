@@ -7,6 +7,7 @@
 #include "protocol.h"
 #include "ecg_synth.h"
 #include "button_input.h"
+#include "session_sm.h"
 #include "ui_renderer.h"
 #include "board_config.h"
 
@@ -66,6 +67,21 @@ static void test_protocol_gate_cfg_ping_and_rejects(void)
     assert(strcmp(msg.data.gate.rule, "force_push") == 0);
     assert(strcmp(msg.data.gate.cmd, "git push --force origin main") == 0);
     assert(msg.data.gate.timeout_ms == 30000);
+
+    // 32-char rule alignment with macOS GateMessage.rule
+    const char *gate32 =
+        "{\"t\":\"gate\",\"v\":1,\"id\":\"req_032\",\"agent\":\"Codex\","
+        "\"rule\":\"12345678901234567890123456789012\",\"cmd\":\"rm -rf build\",\"timeout_ms\":15000}";
+    assert(pk_protocol_parse_line(gate32, strlen(gate32), &msg));
+    assert(msg.type == PK_MSG_GATE);
+    assert(strlen(msg.data.gate.rule) == 32);
+    assert(strcmp(msg.data.gate.rule, "12345678901234567890123456789012") == 0);
+
+    const char *gate36 =
+        "{\"t\":\"gate\",\"v\":1,\"id\":\"req_036\",\"agent\":\"Codex\","
+        "\"rule\":\"12345678901234567890123456789012XXXX\",\"cmd\":\"echo ok\"}";
+    assert(pk_protocol_parse_line(gate36, strlen(gate36), &msg));
+    assert(strlen(msg.data.gate.rule) == PK_MAX_RULE_LEN);
 
     const char *cancel = "{\"t\":\"gate_cancel\",\"v\":1,\"id\":\"req_001\",\"reason\":\"timeout\"}";
     assert(pk_protocol_parse_line(cancel, strlen(cancel), &msg));
@@ -234,11 +250,11 @@ static void test_ui_renderer_dirty_bands_and_gate(void)
     ui_renderer_render(ui, fb, &view, 1.0f / 60.0f, 32, &y0, &y1);
     assert(y0 == UI_SCOPE_Y && y1 == UI_SCOPE_Y + UI_SCOPE_H);
 
-    // Frame 3: enter Gate -> full screen dirty (0..172)
+    // Frame 3: enter Gate with full 32-char rule -> full screen dirty (0..172)
     view.gate_active = true;
     snprintf(view.gate_id, sizeof(view.gate_id), "req_001");
     snprintf(view.gate_agent, sizeof(view.gate_agent), "Codex");
-    snprintf(view.gate_rule, sizeof(view.gate_rule), "force_push");
+    snprintf(view.gate_rule, sizeof(view.gate_rule), "12345678901234567890123456789012");
     snprintf(view.gate_cmd, sizeof(view.gate_cmd), "git push --force origin main");
     view.gate_remaining_ms = 29500;
     view.gate_hold_progress = 0.5f;
@@ -254,6 +270,42 @@ static void test_ui_renderer_dirty_bands_and_gate(void)
     free(ui);
 }
 
+static void test_session_hello_timeout_and_reconnect(void)
+{
+    pk_session_sm_t sm;
+    pk_session_sm_init(&sm);
+
+    // Disconnected -> no hello
+    assert(!pk_session_sm_should_send_hello(&sm, false, 100, HELLO_RETRY_INTERVAL_MS));
+
+    // USB connect rising edge -> immediate hello
+    assert(pk_session_sm_should_send_hello(&sm, true, 200, HELLO_RETRY_INTERVAL_MS));
+    assert(!pk_session_sm_should_send_hello(&sm, true, 1000, HELLO_RETRY_INTERVAL_MS));
+
+    // Before host message arrives, retry every 2000ms
+    assert(pk_session_sm_should_send_hello(&sm, true, 2200, HELLO_RETRY_INTERVAL_MS));
+
+    // Receive pulse -> marks handshaken + online, stops periodic hello
+    assert(!pk_session_sm_on_host_msg(&sm, false, true, 2500));
+    assert(sm.ever_received_host_msg && sm.online);
+    assert(!pk_session_sm_should_send_hello(&sm, true, 5000, HELLO_RETRY_INTERVAL_MS));
+
+    // Before timeout -> still online
+    assert(!pk_session_sm_check_timeout(&sm, 7400, HOST_TELEMETRY_TIMEOUT_MS));
+    assert(sm.online && sm.ever_received_host_msg);
+
+    // At >=5000ms without pulse -> timeout resets BOTH online and ever_received_host_msg
+    assert(pk_session_sm_check_timeout(&sm, 7500, HOST_TELEMETRY_TIMEOUT_MS));
+    assert(!sm.online && !sm.ever_received_host_msg);
+
+    // Periodic hello automatically resumes after timeout!
+    assert(pk_session_sm_should_send_hello(&sm, true, 7600, HELLO_RETRY_INTERVAL_MS));
+
+    // Host app restart sending ping -> always triggers hello alongside pong
+    assert(pk_session_sm_on_host_msg(&sm, true, false, 7700));
+    assert(sm.ever_received_host_msg);
+}
+
 int main(void)
 {
     test_protocol_pulse_and_clamping();
@@ -261,6 +313,7 @@ int main(void)
     test_ecg_waveform_and_phosphor_engine();
     test_button_and_gate_safety_sm();
     test_ui_renderer_dirty_bands_and_gate();
+    test_session_hello_timeout_and_reconnect();
     printf("ALL C FIRMWARE UNIT TESTS PASSED\n");
     return 0;
 }

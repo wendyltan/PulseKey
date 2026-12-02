@@ -14,7 +14,7 @@ extern "C" {
 #define PK_MAX_MSG_LEN          28
 #define PK_MAX_DOTS             6
 #define PK_MAX_GATE_ID_LEN      32
-#define PK_MAX_RULE_LEN         24
+#define PK_MAX_RULE_LEN         32
 #define PK_MAX_CMD_LEN          128
 #define PK_MAX_REASON_LEN       32
 

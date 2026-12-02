@@ -139,9 +139,17 @@ static void render_gate_overlay(uint16_t *fb, const ui_view_state_t *view, uint3
     int tw = font_measure_text(timer_buf, 2, 1);
     font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, LCD_WIDTH - 8 - tw, 7, timer_buf, white, 2, 1);
 
-    // Rule badge (y=32..50)
-    const char *rule = view->gate_rule[0] ? view->gate_rule : "confirm";
-    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, 10, 34, rule, amber, 2, 1);
+    // Rule badge (y=32..50), truncated to 27 chars so 32-char rules stay inside frame
+    const char *raw_rule = view->gate_rule[0] ? view->gate_rule : "confirm";
+    char rule_disp[28];
+    size_t rlen = strlen(raw_rule);
+    if (rlen > 27) {
+        memcpy(rule_disp, raw_rule, 24);
+        memcpy(rule_disp + 24, "...", 4);
+    } else {
+        memcpy(rule_disp, raw_rule, rlen + 1);
+    }
+    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, 10, 34, rule_disp, amber, 2, 1);
 
     // Command preview: up to 3 lines of 27 chars (scale=2, pitch 11 -> 297px)
     const int chars_per_line = 27;
