@@ -1,14 +1,16 @@
 import SwiftUI
 
 enum ScopePalette {
-    static let black = Color(hex: "#05080D")
-    static let panel = Color(hex: "#0B111A")
-    static let edge = Color(hex: "#28424A")
-    static let ink = Color(hex: "#E4EFEE")
-    static let muted = Color(hex: "#9DB3B8")
-    static let phosphor = Color(hex: "#87F4CF")
-    static let amber = Color(hex: "#F3BD75")
-    static let alarm = Color(hex: "#FF827F")
+    static let chassis = Color(hex: "#1A1816")
+    static let panel = Color(hex: "#23201D")
+    static let recess = Color(hex: "#12100E")
+    static let edge = Color(hex: "#3A352F")
+    static let ink = Color(hex: "#E8E2D5")
+    static let muted = Color(hex: "#9C9488")
+    static let amber = Color(hex: "#F5A623")
+    static let connected = Color(hex: "#58CF94")
+    static let alarm = Color(hex: "#FF706C")
+    static let topLight = Color(hex: "#C9AC87").opacity(0.28)
 
     static let silk = Font.system(size: 10, weight: .semibold, design: .monospaced)
     static let body = Font.system(size: 12)
@@ -21,16 +23,16 @@ struct ScopeChassis: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 12)
         content
             .foregroundStyle(ScopePalette.ink)
-            .tint(ScopePalette.phosphor)
+            .tint(ScopePalette.amber)
             .preferredColorScheme(.dark)
             .padding(14)
             .background {
                 shape.fill(
-                    LinearGradient(colors: [ScopePalette.panel, ScopePalette.black],
+                    LinearGradient(colors: [ScopePalette.panel, ScopePalette.chassis],
                                    startPoint: .top, endPoint: .bottom)
                 )
             }
-            .background(ScopePalette.black)
+            .background(ScopePalette.chassis)
             .overlay {
                 shape.strokeBorder(ScopePalette.edge, lineWidth: 1 / displayScale)
                     .padding(1)
@@ -41,7 +43,7 @@ struct ScopeChassis: ViewModifier {
                     for x in [8.0, size.width - 8] {
                         for y in [8.0, size.height - 8] {
                             let screw = Path(ellipseIn: CGRect(x: x - 2, y: y - 2, width: 4, height: 4))
-                            context.fill(screw, with: .color(ScopePalette.black))
+                            context.fill(screw, with: .color(ScopePalette.recess))
                             context.stroke(screw, with: .color(ScopePalette.edge), lineWidth: 1)
                             var slot = Path()
                             slot.move(to: CGPoint(x: x - 1, y: y + 1))
@@ -58,38 +60,44 @@ struct ScopeChassis: ViewModifier {
 
 struct ScopeKeyStyle: ButtonStyle {
     var active = false
-    var tint = ScopePalette.phosphor
+    var tint = ScopePalette.amber
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 4)
+        let shape = RoundedRectangle(cornerRadius: 5)
+        let travel: CGFloat = configuration.isPressed ? 2 : (active ? 1 : 0)
+        let face = active ? [Color(hex: "#493B2C"), Color(hex: "#30271E")] :
+            [Color(hex: "#413A33"), Color(hex: "#2B2723")]
         configuration.label
             .font(ScopePalette.silk)
             .foregroundStyle(active ? tint : ScopePalette.ink)
             .padding(.horizontal, 9)
-            .frame(minHeight: 27)
+            .frame(minHeight: 25)
             .background {
-                shape.fill(
-                    LinearGradient(colors: configuration.isPressed ? [ScopePalette.black, ScopePalette.panel] :
-                                    [Color(hex: "#1B2830"), ScopePalette.panel],
-                                   startPoint: .top, endPoint: .bottom)
-                )
+                shape.fill(LinearGradient(colors: face, startPoint: .top, endPoint: .bottom))
             }
             .overlay {
-                shape.strokeBorder(active ? tint.opacity(0.5) : ScopePalette.edge, lineWidth: 1)
+                shape.strokeBorder(LinearGradient(colors: [ScopePalette.topLight, .clear],
+                                                  startPoint: .top, endPoint: .bottom))
             }
             .overlay(alignment: .top) {
                 if active {
                     Capsule()
                         .fill(tint)
-                        .frame(height: 2)
-                        .padding(.horizontal, 9)
-                        .shadow(color: tint.opacity(0.6), radius: 3)
+                        .frame(width: 12, height: 1.5)
+                        .padding(.top, 3)
                 }
             }
-            .contentShape(shape)
-            .offset(y: configuration.isPressed ? 1 : 0)
-            .opacity(isEnabled ? 1 : 0.45)
+            .brightness(configuration.isPressed ? -0.035 : 0)
+            .offset(y: travel)
+            .padding(.bottom, 3)
+            .background(alignment: .top) {
+                shape.fill(ScopePalette.recess).padding(.top, 2)
+            }
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.50)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
 
@@ -100,7 +108,7 @@ struct ScopeKeyBank<Option: Hashable, KeyLabel: View>: View {
     @ViewBuilder let label: (Option) -> KeyLabel
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             ForEach(options, id: \.self) { option in
                 Button { onSelect(option) } label: {
                     label(option).frame(maxWidth: .infinity)
@@ -109,9 +117,8 @@ struct ScopeKeyBank<Option: Hashable, KeyLabel: View>: View {
                 .accessibilityAddTraits(option == selection ? .isSelected : [])
             }
         }
-        .padding(3)
-        .background(ScopePalette.black, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ScopePalette.edge.opacity(0.65)))
+        .padding(4)
+        .scopeWell(cornerRadius: 7)
     }
 }
 
@@ -125,27 +132,23 @@ struct ScopeToggleStyle: ToggleStyle {
                     .font(ScopePalette.body)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(configuration.isOn ? "ON" : "OFF")
-                    .font(ScopePalette.silk)
-                    .foregroundStyle(configuration.isOn ? ScopePalette.phosphor : ScopePalette.muted)
-                    .frame(width: 23, alignment: .trailing)
-
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                    Capsule().fill(ScopePalette.black)
+                    Capsule().fill(ScopePalette.recess)
                         .overlay(Capsule().strokeBorder(ScopePalette.edge))
                     Capsule()
-                        .fill(LinearGradient(colors: [Color(hex: "#A7B9BB"), Color(hex: "#3D5056")],
+                        .fill(LinearGradient(colors: [Color(hex: "#8E7C66"), Color(hex: "#4B4137")],
                                              startPoint: .top, endPoint: .bottom))
-                        .frame(width: 15, height: 11)
+                        .overlay(Capsule().strokeBorder(ScopePalette.topLight))
+                        .shadow(color: .black.opacity(0.8), radius: 1, y: 1)
+                        .frame(width: 17, height: 12)
                         .overlay {
                             Circle()
-                                .fill(configuration.isOn ? ScopePalette.phosphor : ScopePalette.panel)
-                                .frame(width: 4, height: 4)
-                                .shadow(color: configuration.isOn ? ScopePalette.phosphor : .clear, radius: 3)
+                                .fill(configuration.isOn ? ScopePalette.amber : ScopePalette.recess)
+                                .frame(width: 5, height: 5)
                         }
                         .padding(3)
                 }
-                .frame(width: 35, height: 17)
+                .frame(width: 37, height: 18)
             }
             .frame(minHeight: 26)
             .contentShape(Rectangle())
@@ -176,7 +179,7 @@ struct ScopeFader: View {
                 Spacer()
                 Text(readout)
                     .font(ScopePalette.silk)
-                    .foregroundStyle(ScopePalette.phosphor)
+                    .foregroundStyle(ScopePalette.amber)
             }
             GeometryReader { geometry in
                 let inset = 8.0
@@ -196,18 +199,21 @@ struct ScopeFader: View {
                         context.stroke(ticks, with: .color(ScopePalette.muted.opacity(0.55)), lineWidth: 0.7)
                     }
                     Capsule()
-                        .fill(ScopePalette.black)
+                        .fill(ScopePalette.recess)
                         .overlay(Capsule().strokeBorder(ScopePalette.edge))
                         .frame(width: width, height: 4)
                         .offset(x: inset, y: 4)
                     Capsule()
-                        .fill(ScopePalette.phosphor.opacity(0.65))
+                        .fill(ScopePalette.amber.opacity(0.72))
                         .frame(width: position, height: 2)
                         .offset(x: inset, y: 4)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(LinearGradient(colors: [Color(hex: "#859DA2"), Color(hex: "#30444C")],
+                    let thumb = RoundedRectangle(cornerRadius: 4)
+                    thumb
+                        .fill(LinearGradient(colors: [Color(hex: "#927F67"), Color(hex: "#5C4F41")],
                                              startPoint: .top, endPoint: .bottom))
-                        .overlay { Rectangle().fill(ScopePalette.phosphor).frame(width: 1, height: 10) }
+                        .overlay { thumb.strokeBorder(ScopePalette.topLight) }
+                        .overlay { Capsule().fill(ScopePalette.ink.opacity(0.8)).frame(width: 1, height: 8) }
+                        .shadow(color: .black.opacity(0.8), radius: 1, y: 2)
                         .frame(width: inset * 2, height: 14)
                         .offset(x: position, y: 3)
                 }
@@ -271,7 +277,12 @@ extension View {
     func scopeField() -> some View {
         font(ScopePalette.body)
             .padding(6)
-            .background(ScopePalette.black, in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ScopePalette.edge).allowsHitTesting(false))
+            .scopeWell(cornerRadius: 5)
+    }
+
+    func scopeWell(cornerRadius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        return background(ScopePalette.recess, in: shape)
+            .overlay { shape.strokeBorder(ScopePalette.edge).allowsHitTesting(false) }
     }
 }

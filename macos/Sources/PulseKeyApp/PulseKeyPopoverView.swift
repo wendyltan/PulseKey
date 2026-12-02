@@ -10,6 +10,8 @@ private enum PulseKeyTab: String, CaseIterable {
 }
 
 struct PulseKeyPopoverView: View {
+    private static let chassisHeight: CGFloat = 640
+
     let store: PulseKeyStore
     let onPopOut: () -> Void
     @State private var selectedTab: PulseKeyTab = .live
@@ -42,20 +44,25 @@ struct PulseKeyPopoverView: View {
             }
             .accessibilityLabel("面板模式")
 
-            switch selectedTab {
-            case .live:
-                LiveConsoleView(store: store, isVisible: isWindowVisible)
-            case .agents:
-                AgentsTabView(store: store, showProcessPicker: $showProcessPicker)
-            case .guardRules:
-                GuardTabView(store: store)
-            case .hardware:
-                HardwareTabView(store: store)
+            Group {
+                switch selectedTab {
+                case .live:
+                    LiveConsoleView(store: store, isVisible: isWindowVisible)
+                case .agents:
+                    AgentsTabView(store: store, showProcessPicker: $showProcessPicker)
+                case .guardRules:
+                    GuardTabView(store: store)
+                case .hardware:
+                    HardwareTabView(store: store)
+                }
             }
+            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .scopeWell(cornerRadius: 8)
         }
         .modifier(ScopeChassis())
-        .frame(width: 468)
-        .fixedSize(horizontal: false, vertical: true)
+        // Keep the menu-bar window size independent of the active tab and the trace count.
+        .frame(width: 468, height: Self.chassisHeight, alignment: .top)
         .background(PopoverWindowVisibility { isWindowVisible = $0 })
         .onChange(of: isWindowVisible && selectedTab == .live) { _, visible in
             store.setConsoleVisible(visible, on: .popover)
@@ -107,7 +114,7 @@ struct ScopeHeader<Actions: View>: View {
 
     private var statusColor: Color {
         switch store.connectionStatus {
-        case .connected: ScopePalette.phosphor
+        case .connected: ScopePalette.connected
         case .frozen: ScopePalette.amber
         case .gatePending: ScopePalette.alarm
         case .offline: ScopePalette.muted
@@ -247,7 +254,7 @@ private struct AgentRow: View {
     private var stateColor: Color {
         switch liveStatus?.state ?? .idle {
         case .idle, .frozen: ScopePalette.muted
-        case .running: ScopePalette.phosphor
+        case .running: ScopePalette.amber
         case .waiting: ScopePalette.amber
         case .error: ScopePalette.alarm
         }
@@ -377,28 +384,35 @@ private struct GuardTabView: View {
 
 private struct HardwareTabView: View {
     let store: PulseKeyStore
+    @State private var welcomeDraft: String
+    @State private var welcomeSaveFailed = false
+
+    init(store: PulseKeyStore) {
+        self.store = store
+        _welcomeDraft = State(initialValue: store.preferences.hardware.welcomeMessage)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ScopeScroll(limit: 262) { settings }
             Rectangle().fill(ScopePalette.edge).frame(height: 1)
             HStack(spacing: 6) {
-                Text("CAL")
+                Text("自检")
                     .font(ScopePalette.silk)
                     .foregroundStyle(ScopePalette.muted)
-                    .accessibilityLabel("自检")
                 Spacer()
-                Button("PEAK") { store.triggerPeakTest() }
+                Button("峰值") { store.triggerPeakTest() }
                     .help("测试峰值")
                     .accessibilityLabel("测试峰值")
-                Button("DUAL") { store.triggerDualLaneTest() }
+                Button("双轨") { store.triggerDualLaneTest() }
                     .help("预览 HYD + SOL，持续 8 秒")
                     .accessibilityLabel("测试双轨心电")
-                Button("GATE") { store.triggerGateSelfTest() }
+                Button("闸门") { store.triggerGateSelfTest() }
                     .help("测试高危闸门")
                     .accessibilityLabel("测试高危闸门")
             }
             .buttonStyle(ScopeKeyStyle())
+            .layoutPriority(1)
         }
     }
 
@@ -423,7 +437,7 @@ private struct HardwareTabView: View {
             ScopeFader(title: "长按签核时长", unit: " ms", value: hardware.holdDurationMs,
                        range: 500...2500, step: 100, onChange: store.updateHoldDurationMs)
 
-            HStack(spacing: 18) {
+            HStack(spacing: 14) {
                 Toggle("RGB 心跳灯", isOn: Binding(
                     get: { store.preferences.hardware.rgbEnabled },
                     set: { store.updateRGBEnabled($0) }
@@ -432,24 +446,45 @@ private struct HardwareTabView: View {
                     get: { store.preferences.hardware.audioBeepEnabled },
                     set: { store.updateAudioBeepEnabled($0) }
                 ))
+                Button("试听") { store.previewHeartbeatSound() }
+                    .buttonStyle(ScopeKeyStyle())
+                    .help("播放一次监护哔声")
             }
             .toggleStyle(ScopeToggleStyle())
 
-            HStack(spacing: 6) {
-                Text("音色").font(ScopePalette.body)
-                ScopeKeyBank(options: HeartbeatSoundPreset.allCases, selection: hardware.audioPreset,
-                             onSelect: store.updateHeartbeatSoundPreset) { preset in
-                    Text(preset.displayName)
-                }
-                .accessibilityLabel("心跳音色")
-                Button { store.previewHeartbeatSound() } label: {
-                    Label("试听", systemImage: "speaker.wave.2")
-                }
-                .buttonStyle(ScopeKeyStyle())
-                .help("播放一次所选音色")
-            }
+            welcomeControls
         }
         .padding(.trailing, 2)
+    }
+
+    private var welcomeControls: some View {
+        let hasChanges = welcomeDraft != store.preferences.hardware.welcomeMessage
+        return HStack(spacing: 6) {
+            Text(welcomeSaveFailed ? "欢迎语保存失败" : "开机欢迎语")
+                .font(ScopePalette.body)
+                .foregroundStyle(welcomeSaveFailed ? ScopePalette.alarm : ScopePalette.ink)
+            TextField("留空关闭欢迎屏", text: Binding(
+                get: { welcomeDraft },
+                set: {
+                    welcomeDraft = ProtocolSanitizer.truncateASCII($0, maxChars: 48)
+                    welcomeSaveFailed = false
+                }
+            ))
+            .textFieldStyle(.plain)
+            .scopeField()
+            .accessibilityLabel("开机欢迎语")
+            .help("最多 48 个可打印 ASCII 字符。留空关闭欢迎屏。")
+            .onSubmit {
+                if hasChanges { saveWelcomeMessage() }
+            }
+            Button("保存", action: saveWelcomeMessage)
+                .buttonStyle(ScopeKeyStyle(active: hasChanges))
+                .disabled(!hasChanges)
+        }
+    }
+
+    private func saveWelcomeMessage() {
+        welcomeSaveFailed = !store.updateWelcomeMessage(welcomeDraft)
     }
 
     private var portControls: some View {

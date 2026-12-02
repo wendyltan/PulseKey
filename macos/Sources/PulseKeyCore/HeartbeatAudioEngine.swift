@@ -31,25 +31,17 @@ struct HeartbeatRhythm: Equatable {
 
 struct HeartbeatTone {
     static let sampleRate = 48_000.0
-    let preset: HeartbeatSoundPreset
+    static let durationMs = 36
 
-    var durationMs: Int { preset == .retroClick ? 14 : 36 }
-    var frameCount: Int { Int(Self.sampleRate) * durationMs / 1_000 }
+    var frameCount: Int { Int(Self.sampleRate) * Self.durationMs / 1_000 }
 
     func sample(at frame: Int) -> Float {
         let time = Double(frame) / Self.sampleRate
         let remaining = Double(frameCount - 1 - frame) / Self.sampleRate
-        let fadeIn = fade(time / (preset == .retroClick ? 0.001 : 0.005))
-        let fadeOut = fade(remaining / (preset == .retroClick ? 0.003 : 0.009))
-        switch preset {
-        case .retroClick:
-            let phase = 2 * Double.pi * 420 * time
-            let damping = exp(-time / 0.0031)
-            return Float(0.24 * fadeIn * fadeOut * damping * (sin(phase) + 0.15 * sin(2 * phase)))
-        case .icuBeep:
-            let phase = 2 * Double.pi * 780 * time
-            return Float(0.10 * fadeIn * fadeOut * sin(phase))
-        }
+        let fadeIn = fade(time / 0.005)
+        let fadeOut = fade(remaining / 0.009)
+        let phase = 2 * Double.pi * 780 * time
+        return Float(0.10 * fadeIn * fadeOut * sin(phase))
     }
 
     private func fade(_ progress: Double) -> Double {
@@ -58,8 +50,8 @@ struct HeartbeatTone {
 }
 
 protocol HeartbeatAudioPlayback: AnyObject {
-    func prepare(_ preset: HeartbeatSoundPreset)
-    func play(_ preset: HeartbeatSoundPreset, onPlayedBack: (@Sendable () -> Void)?) -> Bool
+    func prepare()
+    func play(onPlayedBack: (@Sendable () -> Void)?) -> Bool
     func cancel()
 }
 
@@ -67,7 +59,7 @@ private final class HeartbeatAudioOutput: HeartbeatAudioPlayback {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let format: AVAudioFormat
-    private var buffers: [HeartbeatSoundPreset: AVAudioPCMBuffer] = [:]
+    private var beepBuffer: AVAudioPCMBuffer?
 
     init?() {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: HeartbeatTone.sampleRate, channels: 1) else {
@@ -80,13 +72,13 @@ private final class HeartbeatAudioOutput: HeartbeatAudioPlayback {
 
     deinit { cancel() }
 
-    func prepare(_ preset: HeartbeatSoundPreset) {
-        guard buffer(for: preset) != nil else { return }
+    func prepare() {
+        guard buffer() != nil else { return }
         startIfNeeded()
     }
 
-    func play(_ preset: HeartbeatSoundPreset, onPlayedBack: (@Sendable () -> Void)?) -> Bool {
-        guard let buffer = buffer(for: preset) else { return false }
+    func play(onPlayedBack: (@Sendable () -> Void)?) -> Bool {
+        guard let buffer = buffer() else { return false }
         startIfNeeded()
         guard engine.isRunning else { return false }
         if let onPlayedBack {
@@ -109,9 +101,9 @@ private final class HeartbeatAudioOutput: HeartbeatAudioPlayback {
         try? engine.start()
     }
 
-    private func buffer(for preset: HeartbeatSoundPreset) -> AVAudioPCMBuffer? {
-        if let cached = buffers[preset] { return cached }
-        let tone = HeartbeatTone(preset: preset)
+    private func buffer() -> AVAudioPCMBuffer? {
+        if let beepBuffer { return beepBuffer }
+        let tone = HeartbeatTone()
         let frames = AVAudioFrameCount(tone.frameCount)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
               let samples = buffer.floatChannelData?[0] else { return nil }
@@ -119,7 +111,7 @@ private final class HeartbeatAudioOutput: HeartbeatAudioPlayback {
         for frame in 0..<tone.frameCount {
             samples[frame] = tone.sample(at: frame)
         }
-        buffers[preset] = buffer
+        beepBuffer = buffer
         return buffer
     }
 }
@@ -129,7 +121,6 @@ final class HeartbeatAudioEngine {
     private let playback: HeartbeatAudioPlayback
     private let timer: DispatchSourceTimer
     private var rhythm: HeartbeatRhythm?
-    private var preset: HeartbeatSoundPreset = .retroClick
     private var peakDeadline: DispatchTime = .distantFuture
     private var audibleUntil: DispatchTime = .now()
     private var preview: (id: UUID, deadline: DispatchTime)?
@@ -153,21 +144,18 @@ final class HeartbeatAudioEngine {
         timer.cancel()
     }
 
-    func update(_ newRhythm: HeartbeatRhythm?, preset newPreset: HeartbeatSoundPreset, at time: DispatchTime? = nil) {
-        if newRhythm != nil && (rhythm == nil || preset != newPreset) {
-            playback.prepare(newPreset)
-        }
-        preset = newPreset
+    func update(_ newRhythm: HeartbeatRhythm?, at time: DispatchTime? = nil) {
         guard newRhythm != rhythm else { return }
+        if newRhythm != nil && rhythm == nil { playback.prepare() }
         rhythm = newRhythm
         peakDeadline = nextPeak(after: time ?? .now())
         scheduleTimer()
     }
 
-    func preview(_ preset: HeartbeatSoundPreset, at time: DispatchTime? = nil,
+    func preview(at time: DispatchTime? = nil,
                  onPlayedBack: @escaping @Sendable (UUID) -> Void) {
         let id = UUID()
-        guard playback.play(preset, onPlayedBack: { onPlayedBack(id) }) else { return }
+        guard playback.play(onPlayedBack: { onPlayedBack(id) }) else { return }
         // A lost output route can prevent the render callback from arriving.
         preview = (id, (time ?? .now()) + .seconds(2))
         scheduleTimer()
@@ -186,10 +174,10 @@ final class HeartbeatAudioEngine {
         }
         if now >= peakDeadline {
             let lateBy = now.uptimeNanoseconds - peakDeadline.uptimeNanoseconds
-            let duration = HeartbeatTone(preset: preset).durationMs
+            let duration = HeartbeatTone.durationMs
             // Skip missed peaks and coalesce peaks that would overlap a playing tone.
             if preview == nil, now >= audibleUntil, lateBy < UInt64(duration) * 1_000_000,
-               playback.play(preset, onPlayedBack: nil) {
+               playback.play(onPlayedBack: nil) {
                 audibleUntil = now + .milliseconds(duration)
             }
             peakDeadline = nextPeak(after: now)

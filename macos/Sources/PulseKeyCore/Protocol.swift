@@ -181,13 +181,26 @@ public struct ConfigMessage: Codable, Sendable, Equatable {
     public let brightness: Int
     public let rgb: Bool
     public let hold_ms: Int
+    public let welcome: String?
 
-    public init(brightness: Int, rgb: Bool, holdMs: Int, v: Int = PulseKeyProtocol.version) {
+    public init(brightness: Int, rgb: Bool, holdMs: Int, welcome: String? = nil, v: Int = PulseKeyProtocol.version) {
         self.t = "cfg"
         self.v = v
         self.brightness = min(max(brightness, 10), 100)
         self.rgb = rgb
         self.hold_ms = min(max(holdMs, 500), 2500)
+        self.welcome = welcome.map { ProtocolSanitizer.truncateASCII($0, maxChars: 48) }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        t = try values.decode(String.self, forKey: .t)
+        v = try values.decode(Int.self, forKey: .v)
+        brightness = try values.decode(Int.self, forKey: .brightness)
+        rgb = try values.decode(Bool.self, forKey: .rgb)
+        hold_ms = try values.decode(Int.self, forKey: .hold_ms)
+        welcome = try values.decodeIfPresent(String.self, forKey: .welcome)
+            .map { ProtocolSanitizer.truncateASCII($0, maxChars: 48) }
     }
 }
 
@@ -427,14 +440,12 @@ public enum ProtocolSanitizer {
 
     public static func truncateASCII(_ value: String, maxChars: Int) -> String {
         guard maxChars > 0 else { return "" }
-        let asciiOnly = String(value.unicodeScalars.map { scalar -> Character in
+        return String(value.unicodeScalars.prefix(maxChars).map { scalar -> Character in
             if scalar.isASCII && scalar.value >= 0x20 && scalar.value != 0x7F {
                 return Character(scalar)
             }
             return " "
         })
-        if asciiOnly.count <= maxChars { return asciiOnly }
-        return String(asciiOnly.prefix(maxChars))
     }
 
     public static func truncateUTF8Bytes(_ value: String, maxBytes: Int) -> String {
