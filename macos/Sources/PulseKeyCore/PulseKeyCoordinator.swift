@@ -95,6 +95,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let refreshLock = NSLock()
     private let queue = DispatchQueue(label: "com.pulsekey.coordinator", qos: .userInitiated)
 
     private let preferencesStore: PreferencesStore
@@ -472,6 +473,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     public func refreshProcessesAndTelemetry() {
+        refreshLock.lock()
         let samples = processSampler.sampleProcesses()
         let now = Date()
         let sampleTime = DispatchTime.now()
@@ -492,9 +494,14 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
         let updatedThreads = threadPlan.shouldRead ? t3MetadataReader.readRunningThreads() : nil
         let threads = lock.withLock {
-            threadPlan.shouldRead
-                ? t3MetadataPoll.commit(updatedThreads, isEligible: isT3Eligible)
-                : threadPlan.cached
+            guard threadPlan.shouldRead else { return threadPlan.cached }
+            let currentEligible = ProcessRadar.isT3Eligible(
+                enrolledAgents: preferences.enrolledAgents,
+                samples: samples,
+                isSystemFrozen: freezeController.isFrozen,
+                exclusionPolicy: ExclusionPolicy(userExclusions: preferences.userExclusions)
+            )
+            return t3MetadataPoll.commit(updatedThreads, isEligible: currentEligible)
         }
 
         let detailPlan = lock.withLock {
@@ -553,6 +560,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
         updatePulseTimerLocked()
         lock.unlock()
+        refreshLock.unlock()
 
         syncHeartbeatAudio()
         notifySnapshot()
