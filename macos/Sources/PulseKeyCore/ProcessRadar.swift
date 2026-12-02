@@ -227,7 +227,6 @@ public final class ProcessRadar: @unchecked Sendable {
         return statuses
     }
 
-    /// Computes a protocol-compliant `PulseMessage` representing dominant agent and parallel dots.
     public func buildPulseMessage(
         statuses: [AgentLiveStatus],
         isSystemFrozen: Bool,
@@ -236,90 +235,92 @@ public final class ProcessRadar: @unchecked Sendable {
         testPeakUntil: Date? = nil,
         now: Date = Date()
     ) -> PulseMessage {
-        if let testPeakUntil, now < testPeakUntil {
-            return PulseMessage(
-                agent: "SelfTest",
-                state: .running,
-                bpm: 165,
-                amp: 1.0,
-                color: "#10B981",
-                dots: [2, 2, 2, 0, 0, 0],
-                msg: "TEST PEAK TELEMETRY"
-            )
-        }
+        buildTelemetry(statuses: statuses, isSystemFrozen: isSystemFrozen, hasActiveGate: hasActiveGate,
+                       activeGateRule: activeGateRule, testPeak: testPeakUntil.map { now < $0 } ?? false).pulse
+    }
 
+    func buildTelemetry(
+        statuses: [AgentLiveStatus],
+        isSystemFrozen: Bool,
+        hasActiveGate: Bool,
+        activeGateRule: String? = nil,
+        testPeak: Bool = false,
+        testDual: Bool = false,
+        t3Threads: [T3ActiveThread] = []
+    ) -> RadarTelemetry {
+        let dots = padDots(statuses.map(\.state.dotCode))
+        let dominant = dominantAgent(in: statuses)
         if isSystemFrozen {
-            let label = dominantAgent(in: statuses)?.agent.displayName ?? "PulseKey"
-            return PulseMessage(
-                agent: label,
-                state: .frozen,
-                bpm: 45,
-                amp: 0.2,
-                color: AgentState.frozen.defaultColorHex,
-                dots: Array(repeating: 0, count: 6),
-                msg: "USB UNPLUGGED - FROZEN"
-            )
+            return RadarTelemetry(PulseMessage(
+                agent: dominant?.agent.displayName ?? "PulseKey", state: .frozen, bpm: 45, amp: 0.2,
+                color: AgentState.frozen.defaultColorHex, dots: padDots([]), msg: "USB UNPLUGGED - FROZEN"
+            ))
         }
-
         if hasActiveGate {
-            let label = dominantAgent(in: statuses)?.agent.displayName ?? "Gate"
-            return PulseMessage(
-                agent: label,
-                state: .error,
-                bpm: 168,
-                amp: 1.0,
-                color: "#EF4444",
-                dots: padDots(statuses.map(\.state.dotCode)),
-                msg: "GATE: \(activeGateRule ?? "CONFIRM")"
-            )
+            return RadarTelemetry(PulseMessage(
+                agent: dominant?.agent.displayName ?? "Gate", state: .error, bpm: 168, amp: 1, color: "#EF4444",
+                dots: dots, msg: "GATE: \(activeGateRule ?? "CONFIRM")"
+            ))
+        }
+        if testDual {
+            let lanes = [
+                PulseLane(tag: "HYD-H", color: "#00E5FF", bpm: 118, amp: 0.88, state: .running),
+                PulseLane(tag: "SOL-H", color: "#10B981", bpm: 106, amp: 0.76, state: .running)
+            ]
+            return RadarTelemetry(PulseMessage(
+                agent: "SelfTest", state: .running, bpm: lanes[0].bpm, amp: lanes[0].amp, color: lanes[0].color,
+                dots: padDots([2, 2]), msg: "TEST: HYD-H + SOL-H", lanes: lanes
+            ))
+        }
+        if testPeak {
+            return RadarTelemetry(PulseMessage(
+                agent: "SelfTest", state: .running, bpm: 165, amp: 1, color: "#10B981",
+                dots: padDots([2, 2, 2]), msg: "TEST PEAK TELEMETRY"
+            ))
+        }
+        guard let dominant else {
+            return RadarTelemetry(PulseMessage(
+                agent: "PulseKey", state: .idle, bpm: 55, amp: 0.35,
+                color: AgentState.idle.defaultColorHex, dots: dots, msg: "OPT-IN: 0 ENROLLED"
+            ))
         }
 
-        guard let dominant = dominantAgent(in: statuses) else {
-            return PulseMessage(
-                agent: "PulseKey",
-                state: .idle,
-                bpm: 55,
-                amp: 0.35,
-                color: AgentState.idle.defaultColorHex,
-                dots: Array(repeating: 0, count: 6),
-                msg: "OPT-IN: 0 ENROLLED"
-            )
+        let t3Owner = statuses.first { $0.agent.isT3Code && $0.primaryPID != nil && $0.state != .frozen }
+        var candidates: [LaneCandidate] = []
+        for status in statuses {
+            if status.id == t3Owner?.id, !t3Threads.isEmpty {
+                for (index, thread) in t3Threads.prefix(PulseKeyProtocol.maxLanes).enumerated() {
+                    candidates.append(LaneCandidate(status: status, thread: thread,
+                                                    cpu: status.totalCPUPercent / Double(t3Threads.count),
+                                                    bpmOffset: index * -7))
+                }
+            } else if status.primaryPID != nil && status.state.focusPriority >= AgentState.running.focusPriority {
+                candidates.append(LaneCandidate(status: status))
+            }
         }
+        if candidates.isEmpty { candidates.append(LaneCandidate(status: dominant)) }
 
-        let cpuBoost = Int(min(max(dominant.totalCPUPercent * 0.65, 0), 55))
-        let bpm = min(max(dominant.state.defaultBPM + cpuBoost, 45), 180)
-        let amp: Double
-        switch dominant.state {
-        case .running:
-            amp = min(max(0.60 + dominant.totalCPUPercent / 160.0, 0.55), 1.0)
-        case .waiting:
-            amp = 0.72
-        case .error:
-            amp = 0.95
-        case .idle:
-            amp = 0.38
-        case .frozen:
-            amp = 0.2
+        // Limit by focus priority, then restore enrollment/thread order so the traces stay in place.
+        let ranked = candidates.indices.sorted {
+            let lhs = candidates[$0], rhs = candidates[$1]
+            if lhs.state != rhs.state { return lhs.state.focusPriority > rhs.state.focusPriority }
+            if lhs.cpu != rhs.cpu { return lhs.cpu > rhs.cpu }
+            if lhs.status.lastActivityAt != rhs.status.lastActivityAt {
+                return lhs.status.lastActivityAt > rhs.status.lastActivityAt
+            }
+            return $0 < $1
         }
-
-        let msgPrefix: String
-        switch dominant.state {
-        case .running: msgPrefix = "RUN"
-        case .waiting: msgPrefix = "WAIT"
-        case .error: msgPrefix = "ERR"
-        case .idle: msgPrefix = "IDLE"
-        case .frozen: msgPrefix = "FRZ"
-        }
-
-        return PulseMessage(
-            agent: dominant.agent.displayName,
-            state: dominant.state,
-            bpm: bpm,
-            amp: amp,
-            color: dominant.state.defaultColorHex,
-            dots: padDots(statuses.map(\.state.dotCode)),
-            msg: "\(msgPrefix): \(dominant.agent.processName)"
-        )
+        let selected = ranked.prefix(PulseKeyProtocol.maxLanes).sorted()
+        let visible = selected.map { candidates[$0] }
+        let dominantIndex = selected.firstIndex(of: ranked[0]) ?? 0
+        let colors = LaneCandidate.colors(for: visible)
+        let lanes = zip(visible, colors).map { $0.lane(color: $1) }
+        let lead = lanes[dominantIndex]
+        let owner = visible[dominantIndex]
+        return RadarTelemetry(PulseMessage(
+            agent: owner.status.agent.displayName, state: lead.state, bpm: lead.bpm, amp: lead.amp,
+            color: lead.color, dots: dots, msg: owner.message, lanes: lanes
+        ), laneAgentIDs: visible.map { $0.status.id })
     }
 
     public func dominantAgent(in statuses: [AgentLiveStatus]) -> AgentLiveStatus? {

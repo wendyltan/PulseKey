@@ -22,10 +22,11 @@ struct PulseKeyPopoverView: View {
 
             ECGStripView(
                 pulse: store.latestPulse,
+                laneAgentIDs: store.laneAgentIDs,
                 activeGate: store.activeGate,
                 isVisible: isWindowVisible,
                 isHardwareOnline: store.connectionStatus == .connected || store.connectionStatus == .gatePending,
-                onFocusJump: { store.triggerFocusJump() },
+                onFocusJump: { store.triggerFocusJump(agentID: $0) },
                 onGateLocalDecision: { store.resolveActiveGateLocally($0) }
             )
 
@@ -608,6 +609,13 @@ private struct HardwareTabView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                Button("测试双轨心电") {
+                    store.triggerDualLaneTest()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("预览 HYD + SOL，持续 8 秒")
 
                 Button("测试高危闸门") {
                     store.triggerGateSelfTest()

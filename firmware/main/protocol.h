@@ -13,6 +13,9 @@ extern "C" {
 #define PK_MAX_AGENT_LEN        16
 #define PK_MAX_MSG_LEN          28
 #define PK_MAX_DOTS             6
+#define PK_MAX_LANES            3
+#define PK_MAX_LANE_TAG_LEN     8
+#define PK_ECG_CLOCK_PERIOD_MS  960000U
 #define PK_MAX_GATE_ID_LEN      32
 #define PK_MAX_RULE_LEN         32
 #define PK_MAX_CMD_LEN          128
@@ -57,6 +60,14 @@ typedef struct {
 } pk_rgb8_t;
 
 typedef struct {
+    char tag[PK_MAX_LANE_TAG_LEN + 1];
+    pk_rgb8_t color;
+    uint16_t bpm;
+    float amp;
+    pk_agent_state_t state;
+} pk_pulse_lane_t;
+
+typedef struct {
     char agent[PK_MAX_AGENT_LEN + 1];
     pk_agent_state_t state;
     uint16_t bpm;
@@ -64,6 +75,12 @@ typedef struct {
     pk_rgb8_t color;
     uint8_t dots[PK_MAX_DOTS];
     char msg[PK_MAX_MSG_LEN + 1];
+    pk_pulse_lane_t lanes[PK_MAX_LANES];
+    uint8_t lane_count;
+    uint16_t phase[PK_MAX_LANES];
+    uint8_t phase_count;
+    uint32_t ecg_ms;
+    bool has_ecg_ms;
     bool has_agent;
     bool has_state;
     bool has_bpm;

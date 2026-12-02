@@ -74,7 +74,7 @@ void cdc_transport_poll_lines(cdc_line_cb_t cb, void *ctx, uint32_t wait_ms)
                 s_rx_pos = 0;
                 s_rx_overflow = false;
             } else if (!s_rx_overflow) {
-                if (s_rx_pos < PK_MAX_LINE_BYTES) {
+                if (s_rx_pos < PK_MAX_LINE_BYTES - 1) {
                     s_rx_line[s_rx_pos++] = ch;
                 } else {
                     s_rx_overflow = true;

@@ -17,6 +17,7 @@ public final class PulseKeyStore {
     public private(set) var liveSamples: [ProcessSample] = []
     public private(set) var agentStatuses: [AgentLiveStatus] = []
     public private(set) var latestPulse: PulseMessage
+    public private(set) var laneAgentIDs: [UUID] = []
     public private(set) var frozenTargets: [FrozenTarget] = []
     public private(set) var activeGate: ActiveGateSession?
     public private(set) var lastEventNote: String?
@@ -49,6 +50,7 @@ public final class PulseKeyStore {
         self.liveSamples = snap.liveSamples
         self.agentStatuses = snap.agentStatuses
         self.latestPulse = snap.latestPulse
+        self.laneAgentIDs = snap.laneAgentIDs
         self.frozenTargets = snap.frozenTargets
         self.activeGate = snap.activeGate
         self.lastEventNote = snap.lastEventNote
@@ -197,12 +199,16 @@ public final class PulseKeyStore {
         coordinator.updateHardwarePreferences { $0.holdDurationMs = ms }
     }
 
-    public func triggerFocusJump() {
-        _ = coordinator.triggerFocusJump()
+    public func triggerFocusJump(agentID: UUID? = nil) {
+        _ = coordinator.triggerFocusJump(agentID: agentID)
     }
 
     public func triggerPeakTest() {
         coordinator.triggerPeakTelemetryTest()
+    }
+
+    public func triggerDualLaneTest() {
+        coordinator.triggerDualLaneTest()
     }
 
     public func triggerGateSelfTest() {

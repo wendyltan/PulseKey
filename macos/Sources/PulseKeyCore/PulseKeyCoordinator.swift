@@ -52,6 +52,7 @@ public struct CoordinatorSnapshot: Sendable {
     public let liveSamples: [ProcessSample]
     public let agentStatuses: [AgentLiveStatus]
     public let latestPulse: PulseMessage
+    public let laneAgentIDs: [UUID]
     public let frozenTargets: [FrozenTarget]
     public let activeGate: ActiveGateSession?
     public let lastFocusResult: FocusJumpResult?
@@ -75,6 +76,7 @@ public struct CoordinatorSnapshot: Sendable {
                     current.statusDetail == previous.statusDetail
             } &&
             latestPulse == other.latestPulse &&
+            laneAgentIDs == other.laneAgentIDs &&
             frozenTargets == other.frozenTargets &&
             activeGate == other.activeGate &&
             lastFocusResult == other.lastFocusResult &&
@@ -84,6 +86,12 @@ public struct CoordinatorSnapshot: Sendable {
 
 /// Thread-safe core coordinator managing serial I/O, hotplug, radar, soft-freeze, focus jump, and gate socket.
 public final class PulseKeyCoordinator: @unchecked Sendable {
+    private enum TelemetryTest {
+        case peak, dual
+
+        var name: String { self == .dual ? "Dual-lane telemetry test" : "Peak telemetry test" }
+    }
+
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "com.pulsekey.coordinator", qos: .userInitiated)
 
@@ -97,6 +105,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private let radar: ProcessRadar
     private let freezeController: FreezeController
     private let focusEngine: FocusJumpEngine
+    private let t3MetadataReader: T3MetadataReader
+    private var t3MetadataPoll = T3MetadataPoll()
 
     private var preferences: PulseKeyPreferences
     private var connection: SerialConnection?
@@ -113,8 +123,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var liveSamples: [ProcessSample] = []
     private var agentStatuses: [AgentLiveStatus] = []
     private var latestPulse: PulseMessage
+    private var laneAgentIDs: [UUID] = []
     private var encodedPulse: Data?
-    private var testPeakUntil: Date?
+    private var telemetryTest: (mode: TelemetryTest, until: DispatchTime)?
     private var pendingGate: PendingGateEntry?
     private var lastFocusResult: FocusJumpResult?
     private var lastEventNote: String?
@@ -139,7 +150,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         signalSender: SignalSender = POSIXSignalSender(),
         windowActivator: WindowActivator = MacOSWindowActivator(),
         socketPath: String = GateSocketDefaults.defaultSocketPath,
-        handshakePingDelay: TimeInterval = 1.2
+        handshakePingDelay: TimeInterval = 1.2,
+        t3MetadataReader: T3MetadataReader = T3MetadataReader()
     ) {
         self.preferencesStore = preferencesStore
         self.portDiscovery = portDiscovery
@@ -149,6 +161,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         self.windowActivator = windowActivator
         self.socketPath = socketPath
         self.handshakePingDelay = handshakePingDelay
+        self.t3MetadataReader = t3MetadataReader
 
         self.radar = ProcessRadar()
         self.freezeController = FreezeController(signalSender: signalSender)
@@ -318,6 +331,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             liveSamples: liveSamples,
             agentStatuses: agentStatuses,
             latestPulse: latestPulse,
+            laneAgentIDs: laneAgentIDs,
             frozenTargets: freezeController.frozenTargets,
             activeGate: pendingGate?.session,
             lastFocusResult: lastFocusResult,
@@ -439,12 +453,16 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     public func refreshProcessesAndTelemetry() {
         let samples = processSampler.sampleProcesses()
         let now = Date()
+        let sampleTime = DispatchTime.now()
 
         lock.lock()
         let prefs = preferences
         let gate = pendingGate?.session
-        if let peakUntil = testPeakUntil, peakUntil <= now {
-            testPeakUntil = nil
+        if let test = telemetryTest, test.until <= sampleTime {
+            telemetryTest = nil
+            if lastEventNote == "\(test.mode.name) active" {
+                lastEventNote = "\(test.mode.name) ended"
+            }
         }
         liveSamples = samples
         let policy = ExclusionPolicy(userExclusions: prefs.userExclusions)
@@ -457,14 +475,22 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             now: now
         )
         agentStatuses = statuses
-        let pulse = radar.buildPulseMessage(
+        let threads = t3MetadataPoll.update(statuses: statuses, now: sampleTime) {
+            t3MetadataReader.runningThreads()
+        }
+        let telemetry = radar.buildTelemetry(
             statuses: statuses,
             isSystemFrozen: isFrozen,
             hasActiveGate: gate != nil,
             activeGateRule: gate?.ruleID,
-            testPeakUntil: testPeakUntil,
-            now: now
+            testPeak: telemetryTest?.mode == .peak,
+            testDual: telemetryTest?.mode == .dual,
+            t3Threads: threads
         )
+        let pulse = laneAgentIDs == telemetry.laneAgentIDs
+            ? telemetry.pulse.preservingPhase(from: latestPulse, clockMilliseconds: PulseKeyProtocol.ecgClockMilliseconds)
+            : telemetry.pulse
+        laneAgentIDs = telemetry.laneAgentIDs
         if latestPulse != pulse {
             latestPulse = pulse
             encodedPulse = nil
@@ -494,7 +520,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         idleProcessPolls += 1
         let shouldSample = idleProcessPolls >= 3 || isProcessPickerVisible ||
-            preferences.enrolledAgents.contains(where: \.isEnabled) || testPeakUntil != nil
+            preferences.enrolledAgents.contains(where: \.isEnabled)
         if shouldSample {
             idleProcessPolls = 0
         }
@@ -506,9 +532,18 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     @discardableResult
-    public func triggerFocusJump() -> FocusJumpResult? {
+    public func triggerFocusJump(agentID: UUID? = nil) -> FocusJumpResult? {
         lock.lock()
-        let statuses = agentStatuses
+        let statuses: [AgentLiveStatus]
+        if let agentID {
+            guard preferences.enrolledAgents.contains(where: { $0.id == agentID && $0.isEnabled }) else {
+                lock.unlock()
+                return nil
+            }
+            statuses = agentStatuses.filter { $0.id == agentID }
+        } else {
+            statuses = agentStatuses
+        }
         let samples = liveSamples
         lock.unlock()
 
@@ -535,11 +570,25 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     public func triggerPeakTelemetryTest(durationSeconds: TimeInterval = 4.0) {
+        startTelemetryTest(.peak, durationSeconds: durationSeconds)
+    }
+
+    public func triggerDualLaneTest(durationSeconds: TimeInterval = 8.0) {
+        startTelemetryTest(.dual, durationSeconds: durationSeconds)
+    }
+
+    private func startTelemetryTest(_ mode: TelemetryTest, durationSeconds: TimeInterval) {
+        guard durationSeconds.isFinite, durationSeconds > 0 else { return }
+        let until = DispatchTime.now() + durationSeconds
         lock.lock()
-        testPeakUntil = Date().addingTimeInterval(durationSeconds)
-        lastEventNote = "Peak telemetry test active"
+        telemetryTest = (mode, until)
+        lastEventNote = "\(mode.name) active"
         lock.unlock()
         refreshProcessesAndTelemetry()
+        queue.asyncAfter(deadline: until) { [weak self] in
+            guard let self, self.lock.withLock({ self.telemetryTest?.until == until }) else { return }
+            self.refreshProcessesAndTelemetry()
+        }
     }
 
     public func triggerHighRiskGateSelfTest() {
@@ -931,7 +980,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.unlock()
 
         if let data {
-            send(data, over: conn)
+            let stamped = ProtocolCodec.stampPulseLine(data, milliseconds: PulseKeyProtocol.ecgClockMilliseconds)
+            if stamped.count <= PulseKeyProtocol.maxLineBytes {
+                send(stamped, over: conn)
+            }
         }
     }
 

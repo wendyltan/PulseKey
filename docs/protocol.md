@@ -1,6 +1,6 @@
 # PulseKey USB-CDC Protocol (v1)
 
-Transport: Native ESP32-S3 USB Serial/JTAG CDC (`/dev/cu.usbmodem*`), UTF-8 **NDJSON** (one JSON object per `\n`-terminated line, max 512 bytes per line). Unknown fields MUST be ignored for forward compatibility.
+Transport: Native ESP32-S3 USB Serial/JTAG CDC (`/dev/cu.usbmodem*`), UTF-8 **NDJSON** (one JSON object per `\n`-terminated line, max 512 bytes including the newline). Unknown fields MUST be ignored for forward compatibility.
 
 ## 1. Host -> Device (macOS App -> ESP32-S3)
 
@@ -15,6 +15,16 @@ Transport: Native ESP32-S3 USB Serial/JTAG CDC (`/dev/cu.usbmodem*`), UTF-8 **ND
 - `color` (string, `#RRGGBB`): Primary phosphor ECG & RGB LED color.
 - `dots` (array of up to 6 ints): Parallel harness status dots (`0=off`, `1=idle`, `2=running`, `3=waiting`, `4=error`).
 - `msg` (string, max 28 ASCII chars): Bottom status ticker line.
+
+The v1 extension adds optional `lanes`, `ecg_ms`, and `phase`. The original top-level fields still describe the dominant agent and drive older v1 displays.
+
+```json
+{"t":"pulse","v":1,"agent":"T3 Code","state":"running","bpm":118,"amp":0.88,"color":"#00E5FF","dots":[2,0,0,0,0,0],"msg":"RUN: gemini-4-hydrogen high","lanes":[{"tag":"HYD-H","color":"#00E5FF","bpm":118,"amp":0.88,"state":"running"},{"tag":"SOL-H","color":"#10B981","bpm":106,"amp":0.76,"state":"running"}],"ecg_ms":150}
+```
+
+- `lanes` (optional array, max 3): Display order from top to bottom. Each object carries a printable ASCII `tag` of 1–8 characters plus `color`, `bpm`, `amp`, and `state` with the same ranges as the top-level fields. An absent or empty array uses the top-level waveform. One entry uses the full-height scope with that entry's waveform.
+- `ecg_ms` (optional integer, 0..959999): Host monotonic milliseconds modulo 960000, sampled at send time. The device advances this value by its own elapsed milliseconds since receipt. With no clock, firmware uses its local oscillator. The sweep covers 320 logical px at 96 px/s (45 when frozen). The device's GPIO 38 heartbeat follows the latest lane peak, with existing alert overrides.
+- `phase` (optional array of integers, 0..59999): One offset per displayed trace. Both renderers use `((clock × bpm + offset) mod 60000) / 60000` as the P-QRS-T phase. The default offset is `20000 × laneIndex`, counting from zero. The host adjusts it when BPM changes on an existing lane to keep the current phase continuous.
 
 ### 1.2 `gate` (High-risk physical confirmation request)
 ```json

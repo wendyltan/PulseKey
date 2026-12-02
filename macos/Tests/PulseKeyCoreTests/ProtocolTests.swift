@@ -96,6 +96,53 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(try ProtocolCodec.decodeDeviceLine(unknownLine), .unknown(type: "future_event"))
     }
 
+    func testThreeLanesFit512ByteFrameIncludingClockAndLegacyFields() throws {
+        let lane = PulseLane(tag: "HYD-H", color: "#00e5ff", bpm: 118, amp: 0.881, state: .running)
+        let pulse = PulseMessage(agent: String(repeating: "\u{001b}", count: 16), state: .running,
+                                 bpm: 118, amp: 0.881, color: "#00E5FF", dots: [2, 2, 2, 0, 0, 0],
+                                 msg: String(repeating: "\\", count: 28),
+                                 lanes: Array(repeating: lane, count: 4))
+        let data = try ProtocolCodec.encodeLine(.pulse(pulse), ecgClockMilliseconds: 959_999)
+        XCTAssertLessThanOrEqual(data.count, 512)
+        XCTAssertEqual(data.last, 10)
+        let payload = try XCTSerialization(data)
+        XCTAssertEqual(payload["ecg_ms"] as? Int, 959_999)
+        XCTAssertEqual(payload["state"] as? String, "running")
+        XCTAssertEqual(payload["bpm"] as? Int, 118)
+        let lanes = try XCTUnwrap(payload["lanes"] as? [[String: Any]])
+        XCTAssertEqual(lanes.count, 3)
+        XCTAssertEqual(lanes.first?["tag"] as? String, "HYD-H")
+        XCTAssertEqual(lanes.first?["color"] as? String, "#00E5FF")
+    }
+
+    func testClockAndPhaseFitWithMaximumEscapingAndThreeLanes() throws {
+        let lane = PulseLane(tag: String(repeating: "\"\\", count: 4), color: "#AABBCC",
+                             bpm: 180, amp: 0.123, state: .waiting)
+        let pulse = PulseMessage(agent: String(repeating: "\"\\", count: 8), state: .waiting,
+                                 bpm: 180, amp: 0.123, color: "#AABBCC", dots: [2, 2, 2, 2, 2, 2],
+                                 msg: String(repeating: "\"\\", count: 14),
+                                 lanes: [lane, lane, lane], phase: [59_999, 59_999, 59_999])
+        let data = try ProtocolCodec.encodeLine(.pulse(pulse), ecgClockMilliseconds: 959_999)
+        XCTAssertLessThanOrEqual(data.count, 512)
+        XCTAssertEqual(data.last, 10)
+        let decoded = try JSONDecoder().decode(PulseMessage.self, from: data)
+        XCTAssertEqual(decoded.lanes, pulse.lanes)
+        XCTAssertEqual(decoded.phase, pulse.phase)
+        XCTAssertEqual(decoded.msg, pulse.msg)
+    }
+
+    func testLegacyPulseAndOneLaneUseSingleTrace() throws {
+        let json = ##"{"t":"pulse","v":1,"agent":"Codex","state":"running","bpm":112,"amp":0.85,"color":"#10B981","dots":[2],"msg":"RUN"}"##
+        let legacy = try JSONDecoder().decode(PulseMessage.self, from: Data(json.utf8))
+        XCTAssertNil(legacy.lanes)
+        XCTAssertEqual(legacy.displayLanes.map(\.bpm), [112])
+        XCTAssertNil(try XCTSerialization(ProtocolCodec.encodeLine(.pulse(legacy)))["lanes"])
+        let one = PulseMessage(agent: "Codex", state: .idle, bpm: 55, amp: 0.3, color: "#10B981",
+                               dots: [], msg: "", lanes: [PulseLane(tag: "CDX", color: "#10B981",
+                                                                   bpm: 112, amp: 0.85, state: .running)])
+        XCTAssertEqual(one.displayLanes.map(\.bpm), [112])
+    }
+
     private func XCTSerialization(_ data: Data) throws -> [String: Any] {
         let trimmed = data.dropLast()
         let obj = try JSONSerialization.jsonObject(with: Data(trimmed))

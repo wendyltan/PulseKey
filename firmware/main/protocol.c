@@ -386,18 +386,81 @@ static bool parse_dots_array(json_cursor_t *c, uint8_t dots[PK_MAX_DOTS])
     return false;
 }
 
-typedef enum {
-    RAW_NONE = 0,
-    RAW_PULSE,
-    RAW_GATE,
-    RAW_GATE_CANCEL,
-    RAW_CFG,
-    RAW_PING,
-} raw_type_hint_t;
+static bool parse_lane(json_cursor_t c, pk_pulse_lane_t *lane)
+{
+    if (!expect_char(&c, '{')) return false;
+    unsigned fields = 0;
+    do {
+        char key[16];
+        double number;
+        if (!parse_json_string(&c, key, sizeof(key), false) || !expect_char(&c, ':')) return false;
+        if (strcmp(key, "tag") == 0) {
+            char tag[PK_MAX_LANE_TAG_LEN + 2];
+            if (!parse_json_string(&c, tag, sizeof(tag), false)) return false;
+            size_t len = strlen(tag);
+            if (len == 0 || len > PK_MAX_LANE_TAG_LEN) return false;
+            for (size_t i = 0; i < len; i++) {
+                if ((unsigned char)tag[i] < 0x20 || (unsigned char)tag[i] > 0x7E) return false;
+            }
+            memcpy(lane->tag, tag, len + 1);
+            fields |= 1U;
+        } else if (strcmp(key, "color") == 0) {
+            char color[9];
+            if (!parse_json_string(&c, color, sizeof(color), false) ||
+                !pk_parse_hex_color(color, &lane->color)) return false;
+            fields |= 2U;
+        } else if (strcmp(key, "bpm") == 0) {
+            if (!parse_json_number_double(&c, &number)) return false;
+            lane->bpm = (uint16_t)lround(fmin(fmax(number, 45), 180));
+            fields |= 4U;
+        } else if (strcmp(key, "amp") == 0) {
+            if (!parse_json_number_double(&c, &number)) return false;
+            lane->amp = (float)fmin(fmax(number, 0.1), 1.0);
+            fields |= 8U;
+        } else if (strcmp(key, "state") == 0) {
+            char state[16];
+            if (!parse_json_string(&c, state, sizeof(state), false)) return false;
+            lane->state = parse_agent_state(state);
+            if (lane->state == PK_STATE_IDLE && strcmp(state, "idle") != 0) return false;
+            fields |= 16U;
+        } else if (!skip_json_value(&c, 0)) {
+            return false;
+        }
+    } while (expect_char(&c, ','));
+    return fields == 31U && expect_char(&c, '}');
+}
+
+static void parse_lanes(json_cursor_t c, pk_pulse_msg_t *pulse)
+{
+    if (!c.p || !expect_char(&c, '[')) return;
+    do {
+        skip_ws(&c);
+        const char *start = c.p;
+        if (!skip_json_value(&c, 0)) return;
+        pk_pulse_lane_t lane = {0};
+        if (parse_lane((json_cursor_t){start, c.p}, &lane)) {
+            pulse->lanes[pulse->lane_count++] = lane;
+        }
+    } while (pulse->lane_count < PK_MAX_LANES && expect_char(&c, ','));
+}
+
+static uint8_t parse_phase_offsets(json_cursor_t c, uint16_t offsets[PK_MAX_LANES])
+{
+    if (!c.p || !expect_char(&c, '[')) return 0;
+    uint8_t count = 0;
+    do {
+        double value;
+        if (count == PK_MAX_LANES || !parse_json_number_double(&c, &value) ||
+            value < 0 || value >= 60000 || value != floor(value)) return 0;
+        offsets[count++] = (uint16_t)value;
+    } while (expect_char(&c, ','));
+    return expect_char(&c, ']') ? count : 0;
+}
 
 bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
 {
-    if (!line || !out || len == 0 || len > PK_MAX_LINE_BYTES) {
+    if (!line || !out || len == 0 || len > PK_MAX_LINE_BYTES ||
+        (len == PK_MAX_LINE_BYTES && line[len - 1] != '\n')) {
         return false;
     }
 
@@ -424,6 +487,10 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
     bool has_dots = false;
     char msg[PK_MAX_MSG_LEN + 1] = {0};
     bool has_msg = false;
+    json_cursor_t lanes = {0};
+    json_cursor_t phase = {0};
+    uint32_t ecg_ms = 0;
+    bool has_ecg_ms = false;
 
     char id[PK_MAX_GATE_ID_LEN + 1] = {0};
     bool has_id = false;
@@ -451,6 +518,7 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
         return false; // empty object has no "t"
     }
 
+    bool closed = false;
     while (c.p < c.end) {
         char key[32] = {0};
         if (!parse_json_string(&c, key, sizeof(key), false)) {
@@ -486,6 +554,22 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
         } else if (strcmp(key, "msg") == 0) {
             if (!parse_json_string(&c, msg, sizeof(msg), true)) return false;
             has_msg = true;
+        } else if (strcmp(key, "lanes") == 0) {
+            lanes.p = c.p;
+            if (!skip_json_value(&c, 0)) return false;
+            lanes.end = c.p;
+        } else if (strcmp(key, "phase") == 0) {
+            phase.p = c.p;
+            if (!skip_json_value(&c, 0)) return false;
+            phase.end = c.p;
+        } else if (strcmp(key, "ecg_ms") == 0) {
+            skip_ws(&c);
+            json_cursor_t clock = c;
+            double value;
+            if (!skip_json_value(&c, 0)) return false;
+            has_ecg_ms = parse_json_number_double(&clock, &value) && value >= 0 &&
+                value < PK_ECG_CLOCK_PERIOD_MS && value == floor(value);
+            if (has_ecg_ms) ecg_ms = (uint32_t)value;
         } else if (strcmp(key, "id") == 0) {
             if (!parse_json_string(&c, id, sizeof(id), true)) return false;
             has_id = true;
@@ -523,13 +607,14 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
         }
         if (c.p < c.end && *c.p == '}') {
             c.p++;
+            closed = true;
             break;
         }
         return false;
     }
 
     skip_ws(&c);
-    if (c.p != c.end || !has_type) {
+    if (c.p != c.end || !has_type || !closed) {
         return false;
     }
     if (version_val != PK_PROTOCOL_VERSION) {
@@ -541,6 +626,10 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
     if (strcmp(type_str, "pulse") == 0) {
         out->type = PK_MSG_PULSE;
         pk_pulse_msg_t *p = &out->data.pulse;
+        parse_lanes(lanes, p);
+        p->phase_count = parse_phase_offsets(phase, p->phase);
+        p->has_ecg_ms = has_ecg_ms;
+        p->ecg_ms = ecg_ms;
         if (has_agent) {
             memcpy(p->agent, agent, sizeof(p->agent));
             p->has_agent = true;
