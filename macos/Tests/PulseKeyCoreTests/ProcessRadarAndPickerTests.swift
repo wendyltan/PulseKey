@@ -3,6 +3,96 @@ import XCTest
 @testable import PulseKeyCore
 
 final class ProcessRadarAndPickerTests: XCTestCase {
+    func testEnrolledHostsClaimDescendantsBeforeStandaloneCLI() {
+        let codex = EnrolledAgent(displayName: "Codex CLI", processName: "codex")
+        let t3 = EnrolledAgent(displayName: "T3 Code", processName: "T3 Code", bundleIdentifier: "com.t3tools.t3code")
+        let chat = EnrolledAgent(displayName: "ChatGPT", processName: "ChatGPT", bundleIdentifier: "com.openai.codex")
+        let antigravity = EnrolledAgent(displayName: "Antigravity", processName: "Antigravity",
+                                        bundleIdentifier: "com.google.antigravity")
+        let acp = ProcessSample(pid: 12, pgid: 12, ppid: 11, name: "antigravity", cpuPercent: 82)
+        XCTAssertFalse(antigravity.matches(acp))
+        XCTAssertFalse(antigravity.matches(ProcessSample(pid: 13, pgid: 13, ppid: 1, name: "antigravity",
+                                                        bundleIdentifier: "com.google.antigravity.helper", isGUIApp: true)))
+        let samples = [
+            ProcessSample(pid: 10, pgid: 10, ppid: 1, name: "T3 Code (Beta)",
+                          bundleIdentifier: "com.t3tools.t3code", isGUIApp: true),
+            ProcessSample(pid: 11, pgid: 11, ppid: 10, name: "T3 Helper (Renderer)"),
+            acp,
+            ProcessSample(pid: 14, pgid: 14, ppid: 11, name: "codex", cpuPercent: 35),
+            ProcessSample(pid: 20, pgid: 20, ppid: 1, name: "ChatGPT", bundleIdentifier: "com.openai.codex", isGUIApp: true),
+            ProcessSample(pid: 21, pgid: 21, ppid: 20, name: "codex", cpuPercent: 37),
+            ProcessSample(pid: 30, pgid: 30, ppid: 1, name: "codex", cpuPercent: 4)
+        ]
+        let statuses = ProcessRadar().evaluate(enrolledAgents: [codex, t3, chat, antigravity], samples: samples,
+                                               isSystemFrozen: false, exclusionPolicy: ExclusionPolicy())
+        XCTAssertEqual(statuses.map(\.matchingPIDs), [[30], [10], [20], []])
+        XCTAssertEqual(statuses.map(\.totalCPUPercent), [4, 0, 37, 0])
+    }
+
+    func testIdleTickerKeepsTheEnrolledAppNameAcrossProcessJitter() {
+        let radar = ProcessRadar()
+        let app = EnrolledAgent(displayName: "Antigravity (Beta)", processName: "antigravity",
+                                bundleIdentifier: "com.google.antigravity")
+        let chat = EnrolledAgent(displayName: "ChatGPT", processName: "ChatGPT", bundleIdentifier: "com.openai.codex")
+        for (rootCPU, workerCPU, chatCPU) in [(0.0, 0.1, 0.0), (0.1, 0.0, 0.2), (2.0, 2.5, 0.0)] {
+            let samples = [
+                ProcessSample(pid: 10, pgid: 10, ppid: 1, name: "antigravity", bundleIdentifier: app.bundleIdentifier,
+                              cpuPercent: rootCPU, isGUIApp: true),
+                ProcessSample(pid: 11, pgid: 10, ppid: 10, name: "language_server", cpuPercent: workerCPU),
+                ProcessSample(pid: 20, pgid: 20, ppid: 1, name: "ChatGPT", bundleIdentifier: chat.bundleIdentifier,
+                              cpuPercent: chatCPU, isGUIApp: true)
+            ]
+            let statuses = radar.evaluate(enrolledAgents: [app, chat], samples: samples, isSystemFrozen: false,
+                                          exclusionPolicy: ExclusionPolicy())
+            let pulse = radar.buildPulseMessage(statuses: statuses, isSystemFrozen: false, hasActiveGate: false)
+            XCTAssertEqual(pulse.msg, "IDLE: Antigravity")
+            XCTAssertEqual(pulse.bpm, 58)
+        }
+        XCTAssertEqual(radar.buildPulseMessage(statuses: [], isSystemFrozen: false, hasActiveGate: false).bpm, 58)
+    }
+
+    func testConsoleShowsTheTopThreeOwnedWorkersOnlyWhileVisible() {
+        let radar = ProcessRadar()
+        let agent = EnrolledAgent(displayName: "ChatGPT", processName: "ChatGPT", bundleIdentifier: "com.openai.codex")
+        let start = Date(timeIntervalSince1970: 100)
+        let samples = [
+            ProcessSample(pid: 10, pgid: 10, ppid: 1, name: "ChatGPT", bundleIdentifier: agent.bundleIdentifier,
+                          cpuPercent: 60, isGUIApp: true),
+            ProcessSample(pid: 11, pgid: 10, ppid: 10, name: "codex", cpuPercent: 30),
+            ProcessSample(pid: 12, pgid: 10, ppid: 11, name: "swift", cpuPercent: 15),
+            ProcessSample(pid: 13, pgid: 10, ppid: 11, name: "git", cpuPercent: 2),
+            ProcessSample(pid: 14, pgid: 10, ppid: 11, name: "make", cpuPercent: 1),
+            ProcessSample(pid: 15, pgid: 10, ppid: 10, name: "WebKit.WebContent", cpuPercent: 100)
+        ]
+        func evaluate(_ offset: TimeInterval, visible: Bool) -> [AgentLiveStatus] {
+            radar.evaluate(enrolledAgents: [agent], samples: samples, isSystemFrozen: false,
+                           exclusionPolicy: ExclusionPolicy(), now: start.addingTimeInterval(offset),
+                           includeConsole: visible, readT3Threads: { _ in [] }).statuses
+        }
+        _ = evaluate(0, visible: false)
+        let hidden = evaluate(1, visible: false)
+        XCTAssertEqual(hidden.first?.state, .running)
+        XCTAssertEqual(hidden.first?.activeWorkers, [])
+        let shown = evaluate(2, visible: true)
+        let cards = radar.liveConsoleCards(statuses: shown, threads: [], details: [])
+        XCTAssertEqual(cards.map(\.agentID), [agent.id])
+        XCTAssertEqual(cards.first?.startedAt, start)
+        XCTAssertEqual(cards.first?.operations.map(\.summary), ["codex · 30.0% CPU", "swift · 15.0% CPU", "git · 2.0% CPU"])
+    }
+
+    func testPickerKeepsIndependentlyRunningSameNameCLISelectable() {
+        let gui = EnrolledAgent(displayName: "Antigravity", processName: "Antigravity",
+                                bundleIdentifier: "com.google.antigravity")
+        let samples = [
+            ProcessSample(pid: 10, pgid: 10, ppid: 1, name: "Antigravity",
+                          bundleIdentifier: gui.bundleIdentifier, isGUIApp: true),
+            ProcessSample(pid: 11, pgid: 11, ppid: 10, name: "antigravity", cpuPercent: 120),
+            ProcessSample(pid: 12, pgid: 12, ppid: 1, name: "antigravity")
+        ]
+        let options = ProcessPickerFilter.filterSelectable(samples: samples, enrolledAgents: [gui], userExclusions: [])
+        XCTAssertEqual(options.map(\.pid), [12])
+    }
+
     func testNativeCPUReadingConvertsTicksAndResetsInvalidBaselines() {
         func reading(_ ticks: UInt64, at uptime: UInt64, generation: UInt64 = 10) -> ProcessCPUReading {
             ProcessCPUReading(

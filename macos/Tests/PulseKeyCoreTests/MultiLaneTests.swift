@@ -98,7 +98,8 @@ final class MultiLaneTests: XCTestCase {
     func testT3MetadataPollThrottlesAndRetainsThreadsOnTransientLock() {
         var poll = T3MetadataPoll()
         let start = DispatchTime(uptimeNanoseconds: 1)
-        let metadata = [T3ActiveThread(provider: "codex", model: "gpt-6.2-sol", effort: "high")]
+        let metadata = [T3ActiveThread(provider: "codex", model: "gpt-6.2-sol", effort: "high",
+                                       runKey: T3RunKey(threadID: "test", ordinal: 1))]
         var reads = 0
         var nextResult: [T3ActiveThread]? = metadata
         func read() -> [T3ActiveThread]? { reads += 1; return nextResult }
@@ -153,7 +154,8 @@ final class MultiLaneTests: XCTestCase {
         let t3 = EnrolledAgent(displayName: "T3 Code (Beta)", processName: "T3 Code (Beta)",
                                bundleIdentifier: "com.t3tools.t3code")
         let samples = [
-            ProcessSample(pid: 42, pgid: 42, ppid: 1, name: "T3 Code (Beta)", cpuPercent: 60),
+            ProcessSample(pid: 42, pgid: 42, ppid: 1, name: "T3 Code (Beta)",
+                          bundleIdentifier: "com.t3tools.t3code", cpuPercent: 60, isGUIApp: true),
             ProcessSample(pid: 43, pgid: 42, ppid: 42, name: "T3 Helper (Renderer)", cpuPercent: 95)
         ]
         let radar = ProcessRadar()

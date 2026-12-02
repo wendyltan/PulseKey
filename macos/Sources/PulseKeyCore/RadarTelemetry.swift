@@ -52,7 +52,7 @@ struct LaneCandidate {
         return (ascii.isEmpty ? "AGENT" : ascii, "#A855F7")
     }
 
-    private var preferredColor: String {
+    var preferredColor: String {
         switch state {
         case .waiting, .error, .frozen: return state.defaultColorHex
         case .running, .idle: return family.color
@@ -75,7 +75,7 @@ struct LaneCandidate {
         }
     }
 
-    private var tag: String {
+    var tag: String {
         let effort = thread?.effort.flatMap { value -> String? in
             switch value {
             case "low", "minimal": return "L"
@@ -92,7 +92,7 @@ struct LaneCandidate {
     }
 
     func lane(color: String) -> PulseLane {
-        let cpuBoost = Int(min(max(cpu * 0.65, 0), 55))
+        let cpuBoost = state == .idle ? 0 : Int(min(max(cpu * 0.65, 0), 55))
         let amp: Double
         switch state {
         case .running: amp = 0.60 + cpu / 160.0
@@ -123,7 +123,9 @@ struct LaneCandidate {
         }
         let cpuSuffix = state == .running || state == .waiting
             ? String(format: " %.1f%%", locale: Locale(identifier: "en_US_POSIX"), cpu) : ""
-        let name = EnrolledAgent.cleanTelemetryName(status.activeProcessName ?? status.agent.processName)
+        let name = state == .running || state == .waiting
+            ? EnrolledAgent.cleanTelemetryName(status.activeProcessName ?? status.agent.processName)
+            : status.agent.telemetryName
         let process = ProtocolSanitizer.truncateASCII(name, maxChars: 28 - prefix.count - cpuSuffix.count)
             .trimmingCharacters(in: .whitespaces)
         return "\(prefix)\(process.isEmpty ? family.tag : process)\(cpuSuffix)"

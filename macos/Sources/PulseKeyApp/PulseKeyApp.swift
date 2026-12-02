@@ -7,10 +7,11 @@ import SwiftUI
 struct PulseKeyMenuBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = PulseKeyStore()
+    @State private var floatingConsole = FloatingConsoleWindow()
 
     var body: some Scene {
         MenuBarExtra {
-            PulseKeyPopoverView(store: store)
+            PulseKeyPopoverView(store: store) { floatingConsole.show(store: store) }
         } label: {
             Image(systemName: menuBarSymbolName)
                 .symbolRenderingMode(.hierarchical)

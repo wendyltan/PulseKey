@@ -149,6 +149,7 @@ public final class ProcessRadar: @unchecked Sendable {
     private struct CPUActivity {
         let pids: [Int32]
         var highSince: Date?
+        var runStartedAt: Date?
         var lastActive: Date?
     }
 
@@ -187,6 +188,7 @@ public final class ProcessRadar: @unchecked Sendable {
         isSystemFrozen: Bool,
         exclusionPolicy: ExclusionPolicy,
         now: Date,
+        includeConsole: Bool = false,
         readT3Threads: (Bool) -> [T3ActiveThread]
     ) -> (statuses: [AgentLiveStatus], threads: [T3ActiveThread]) {
         lock.lock()
@@ -196,14 +198,19 @@ public final class ProcessRadar: @unchecked Sendable {
         cpuActivity = cpuActivity.filter { entry in enabled.contains { $0.id == entry.key } }
         guard !enabled.isEmpty else { return ([], readT3Threads(false)) }
 
+        let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
+        let hostPIDs = Self.enrolledHostPIDs(enabled, samples: samples, childrenByPPID: childrenByPPID)
         let matches = enabled.map { agent in
-            (agent: agent, roots: samples.filter { agent.matches($0) && !exclusionPolicy.isProtected($0) })
+            let roots = samples.filter {
+                (agent.hasBundleIdentifier || !hostPIDs.contains($0.pid)) &&
+                    agent.matches($0) && !exclusionPolicy.isProtected($0)
+            }
+            return (agent: agent, roots: roots)
         }
         let t3Owner = matches.first {
             !isSystemFrozen && $0.agent.isT3Code && $0.roots.contains { !$0.isStopped }
         }?.agent.id
         let threads = readT3Threads(t3Owner != nil)
-        let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
 
         let statuses = matches.map { agent, roots in
             let pids = roots.map(\.pid)
@@ -211,6 +218,8 @@ public final class ProcessRadar: @unchecked Sendable {
             let allStopped = !roots.isEmpty && roots.allSatisfy(\.isStopped)
             var totalCPU = 0.0
             var activeProcess: String?
+            var workers: [ProcessSample] = []
+            var runStartedAt: Date?
             var lastActivity = now
 
             let state: AgentState
@@ -230,17 +239,21 @@ public final class ProcessRadar: @unchecked Sendable {
             } else {
                 let activityProcesses = Self.collectProcessTree(
                     roots: roots, childrenByPPID: childrenByPPID, exclusionPolicy: exclusionPolicy
-                ).filter { pids.contains($0.pid) || !Self.isShellNoise($0) }
+                ).filter {
+                    (agent.hasBundleIdentifier || !hostPIDs.contains($0.pid)) &&
+                        (pids.contains($0.pid) || !Self.isShellNoise($0))
+                }
                 totalCPU = activityProcesses.reduce(0) { $0 + $1.cpuPercent }
-                activeProcess = activityProcesses.max(by: { $0.cpuPercent < $1.cpuPercent })?.name
                 var activity = cpuActivity[agent.id] ?? CPUActivity(pids: pids)
                 if activity.pids != pids { activity = CPUActivity(pids: pids) }
                 // UI-triggered refreshes can arrive twice within one regular CPU sampling interval.
                 let high = totalCPU >= activeCPUThreshold
                 let sustained = high && (activity.highSince.map { now.timeIntervalSince($0) >= 0.75 } ?? false)
-                if sustained { activity.lastActive = now }
+                if sustained {
+                    activity.lastActive = now
+                    activity.runStartedAt = activity.runStartedAt ?? activity.highSince
+                }
                 activity.highSince = high ? (activity.highSince ?? now) : nil
-                cpuActivity[agent.id] = activity
                 lastActivity = activity.lastActive ?? now
 
                 if sustained {
@@ -251,16 +264,45 @@ public final class ProcessRadar: @unchecked Sendable {
                     detail = "AWAITING"
                 } else {
                     state = .idle
+                    activity.runStartedAt = nil
                     detail = String(format: "IDLE %.1f%%", totalCPU)
+                }
+
+                cpuActivity[agent.id] = activity
+                runStartedAt = activity.runStartedAt
+                if state == .running || state == .waiting {
+                    activeProcess = activityProcesses.max(by: { $0.cpuPercent < $1.cpuPercent })?.name
+                    if includeConsole {
+                        let active = activityProcesses.filter { $0.cpuPercent > 0 }
+                        let children = active.filter { !pids.contains($0.pid) }
+                        workers = Array((children.isEmpty ? active : children).sorted {
+                            $0.cpuPercent == $1.cpuPercent ? $0.pid < $1.pid : $0.cpuPercent > $1.cpuPercent
+                        }.prefix(3))
+                    }
                 }
             }
 
-            return AgentLiveStatus(
+            var status = AgentLiveStatus(
                 agent: agent, matchingPIDs: pids, matchingPGIDs: pgids, totalCPUPercent: totalCPU,
                 state: state, statusDetail: detail, lastActivityAt: lastActivity, activeProcessName: activeProcess
             )
+            status.activeWorkers = workers
+            status.runStartedAt = runStartedAt
+            return status
         }
         return (statuses, threads)
+    }
+
+    static func enrolledHostPIDs(
+        _ enabled: [EnrolledAgent],
+        samples: [ProcessSample],
+        childrenByPPID: [Int32: [ProcessSample]]
+    ) -> Set<Int32> {
+        let hosts = enabled.filter(\.hasBundleIdentifier)
+        guard !hosts.isEmpty else { return [] }
+        let roots = samples.filter { sample in hosts.contains { $0.matches(sample) } }
+        // A protected or noisy intermediary still belongs to its host and cannot expose its children to CLI rules.
+        return Set(collectProcessTree(roots: roots, childrenByPPID: childrenByPPID, exclusionPolicy: nil).map(\.pid))
     }
 
     private static func isShellNoise(_ sample: ProcessSample) -> Bool {
@@ -322,7 +364,7 @@ public final class ProcessRadar: @unchecked Sendable {
         }
         guard let dominant else {
             return RadarTelemetry(PulseMessage(
-                agent: "PulseKey", state: .idle, bpm: 55, amp: 0.35,
+                agent: "PulseKey", state: .idle, bpm: AgentState.idle.defaultBPM, amp: 0.35,
                 color: AgentState.idle.defaultColorHex, dots: dots, msg: "OPT-IN: 0 ENROLLED"
             ))
         }
@@ -367,7 +409,10 @@ public final class ProcessRadar: @unchecked Sendable {
     }
 
     public func dominantAgent(in statuses: [AgentLiveStatus]) -> AgentLiveStatus? {
-        statuses.max { lhs, rhs in
+        if statuses.allSatisfy({ $0.state == .idle }) {
+            return statuses.first { $0.primaryPID != nil } ?? statuses.first
+        }
+        return statuses.max { lhs, rhs in
             if lhs.state.focusPriority != rhs.state.focusPriority {
                 return lhs.state.focusPriority < rhs.state.focusPriority
             }
@@ -404,7 +449,7 @@ public final class ProcessRadar: @unchecked Sendable {
     static func collectProcessTree(
         roots: [ProcessSample],
         childrenByPPID: [Int32: [ProcessSample]],
-        exclusionPolicy: ExclusionPolicy
+        exclusionPolicy: ExclusionPolicy?
     ) -> [ProcessSample] {
         var result: [ProcessSample] = []
         var visited = Set<Int32>()
@@ -422,7 +467,7 @@ public final class ProcessRadar: @unchecked Sendable {
             cursor += 1
             guard let children = childrenByPPID[parentPID] else { continue }
             for child in children {
-                guard !exclusionPolicy.isProtected(child) else { continue }
+                guard exclusionPolicy?.isProtected(child) != true else { continue }
                 guard visited.insert(child.pid).inserted else { continue }
                 result.append(child)
                 queue.append(child.pid)
@@ -508,10 +553,13 @@ public enum ProcessPickerFilter {
         searchText: String = "",
         includeHelpers: Bool = false
     ) -> [ProcessSample] {
-        let enrolledNames = Set(enrolledAgents.map { $0.processName.lowercased() })
+        let enrolledNames = Set(enrolledAgents.filter { !$0.hasBundleIdentifier }.map { $0.processName.lowercased() })
+        let enrolledBundleIDs = Set(enrolledAgents.filter(\.hasBundleIdentifier).compactMap(\.bundleIdentifier))
         let userExcludedNames = Set(userExclusions.map { $0.processName.lowercased() })
         let policy = ExclusionPolicy(userExclusions: userExclusions)
         let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
+        let hostPIDs = ProcessRadar.enrolledHostPIDs(enrolledAgents.filter(\.isEnabled), samples: samples,
+                                                     childrenByPPID: childrenByPPID)
 
         // Precompute tree CPU per PID for stable ranking and deduplication.
         var treeCPUByPID: [Int32: Double] = [:]
@@ -520,7 +568,11 @@ public enum ProcessPickerFilter {
         for sample in samples {
             if policy.isSystemProtected(sample) { continue }
             if userExcludedNames.contains(sample.name.lowercased()) { continue }
-            if enrolledNames.contains(sample.name.lowercased()) { continue }
+            if let bundleID = sample.bundleIdentifier, !bundleID.isEmpty {
+                if enrolledBundleIDs.contains(bundleID) { continue }
+            } else if hostPIDs.contains(sample.pid) || enrolledNames.contains(sample.name.lowercased()) {
+                continue
+            }
             if !includeHelpers && isNoiseHelperProcess(sample) { continue }
 
             let treeCPU = ProcessRadar.collectProcessTree(

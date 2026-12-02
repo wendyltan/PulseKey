@@ -79,11 +79,11 @@ public struct EnrolledAgent: Identifiable, Codable, Hashable, Sendable {
         self.createdAt = createdAt
     }
 
+    var hasBundleIdentifier: Bool { bundleIdentifier?.isEmpty == false }
+
     public func matches(_ sample: ProcessSample) -> Bool {
-        if let bundleID = bundleIdentifier, !bundleID.isEmpty,
-           let sampleBundle = sample.bundleIdentifier,
-           bundleID.caseInsensitiveCompare(sampleBundle) == .orderedSame {
-            return true
+        if hasBundleIdentifier {
+            return sample.isGUIApp && sample.bundleIdentifier == bundleIdentifier
         }
         return processName.caseInsensitiveCompare(sample.name) == .orderedSame
     }
@@ -100,6 +100,8 @@ public struct AgentLiveStatus: Identifiable, Equatable, Sendable {
     public let statusDetail: String
     public let lastActivityAt: Date
     let activeProcessName: String?
+    var activeWorkers: [ProcessSample] = []
+    var runStartedAt: Date?
 
     public var primaryPID: Int32? { matchingPIDs.first }
 

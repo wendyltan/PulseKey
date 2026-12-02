@@ -51,6 +51,7 @@ public struct CoordinatorSnapshot: Sendable {
     public let availablePorts: [SerialPortDescriptor]
     public let liveSamples: [ProcessSample]
     public let agentStatuses: [AgentLiveStatus]
+    public let liveConsoleCards: [LiveConsoleCard]
     public let latestPulse: PulseMessage
     public let laneAgentIDs: [UUID]
     public let frozenTargets: [FrozenTarget]
@@ -75,6 +76,7 @@ public struct CoordinatorSnapshot: Sendable {
                     current.state == previous.state &&
                     current.statusDetail == previous.statusDetail
             } &&
+            liveConsoleCards == other.liveConsoleCards &&
             latestPulse == other.latestPulse &&
             laneAgentIDs == other.laneAgentIDs &&
             frozenTargets == other.frozenTargets &&
@@ -107,6 +109,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private let focusEngine: FocusJumpEngine
     private let t3MetadataReader: T3MetadataReader
     private var t3MetadataPoll = T3MetadataPoll()
+    private var liveConsolePoll = LiveConsolePoll()
 
     private var preferences: PulseKeyPreferences
     private var connection: SerialConnection?
@@ -136,6 +139,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var sampleTimer: DispatchSourceTimer?
     private var idleProcessPolls = 0
     private var isProcessPickerVisible = false
+    private var liveConsoleCards: [LiveConsoleCard] = []
     private var gateServer: GateSocketServer?
     private let socketPath: String
     private let handshakePingDelay: TimeInterval
@@ -341,6 +345,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             availablePorts: availablePorts,
             liveSamples: liveSamples,
             agentStatuses: agentStatuses,
+            liveConsoleCards: liveConsoleCards,
             latestPulse: latestPulse,
             laneAgentIDs: laneAgentIDs,
             frozenTargets: freezeController.frozenTargets,
@@ -483,13 +488,21 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             samples: samples,
             isSystemFrozen: isFrozen,
             exclusionPolicy: policy,
-            now: now
+            now: now,
+            includeConsole: liveConsolePoll.isVisible
         ) { isT3Eligible in
             t3MetadataPoll.update(isEligible: isT3Eligible, now: sampleTime) {
                 t3MetadataReader.readRunningThreads()
             }
         }
         agentStatuses = statuses
+        if liveConsolePoll.isVisible {
+            let details = liveConsolePoll.update(threads: threads, now: sampleTime) {
+                t3MetadataReader.readLiveDetails(for: $0)
+            }
+            liveConsoleCards = radar.liveConsoleCards(statuses: statuses, threads: threads, details: details)
+        }
+
         let telemetry = radar.buildTelemetry(
             statuses: statuses,
             isSystemFrozen: isFrozen,
@@ -525,6 +538,22 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                 self?.refreshProcessesAndTelemetry()
             }
         }
+    }
+
+    @discardableResult
+    public func setLiveConsoleVisible(_ visible: Bool, on surface: LiveConsoleSurface) -> Bool {
+        let (wasVisible, isVisible) = lock.withLock {
+            let wasVisible = liveConsolePoll.isVisible
+            liveConsolePoll.setVisible(visible, on: surface)
+            if wasVisible && !liveConsolePoll.isVisible { liveConsoleCards.removeAll() }
+            return (wasVisible, liveConsolePoll.isVisible)
+        }
+        if isVisible && !wasVisible {
+            queue.async { [weak self] in self?.refreshProcessesAndTelemetry() }
+        } else if wasVisible && !isVisible {
+            notifySnapshot()
+        }
+        return isVisible
     }
 
     private func pollSystem() {
