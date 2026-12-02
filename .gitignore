@@ -1,0 +1,19 @@
+# macOS / Xcode / SwiftPM
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+
+# ESP-IDF / Firmware
+firmware/build/
+firmware/managed_components/
+firmware/sdkconfig.old
+firmware/dependencies.lock
+
+# Local runtime / temp
+tmp/
+test-results/
+*.log
+.env
