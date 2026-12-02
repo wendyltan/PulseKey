@@ -40,11 +40,12 @@ The v1 extension adds optional `lanes`, `ecg_ms`, and `phase`. The original top-
 
 ### 1.4 `cfg` (Hardware preferences)
 ```json
-{"t":"cfg","v":1,"brightness":80,"rgb":true,"hold_ms":1000}
+{"t":"cfg","v":1,"brightness":80,"rgb":true,"hold_ms":1000,"welcome":"Hello Wendy, Welcome back"}
 ```
 - `brightness`: 10..100 (% backlight PWM).
 - `rgb`: boolean (enable/disable GPIO38 RGB heartbeat).
 - `hold_ms`: 500..2500 (long-press duration required to approve a `gate`).
+- `welcome` (optional string, max 48 printable ASCII chars): Custom boot welcome message persisted to device NVS and shown on the CRT boot screen (~1.8 s) on power-on. Empty string `""` disables the boot welcome screen; omitting `welcome` keeps the currently stored value.
 
 ### 1.5 `ping` (Liveness check)
 ```json
