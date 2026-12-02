@@ -9,6 +9,7 @@ DerivedData/
 # ESP-IDF / Firmware
 firmware/build/
 firmware/managed_components/
+firmware/sdkconfig
 firmware/sdkconfig.old
 firmware/dependencies.lock
 

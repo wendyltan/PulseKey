@@ -1,0 +1,60 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "protocol.h"
+#include "ecg_synth.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    // Telemetry state
+    char agent[PK_MAX_AGENT_LEN + 1];
+    pk_agent_state_t state;
+    uint16_t bpm;
+    float amp;
+    pk_rgb8_t color;
+    uint8_t dots[PK_MAX_DOTS];
+    char msg[PK_MAX_MSG_LEN + 1];
+    bool online;
+
+    // Gate overlay state
+    bool gate_active;
+    char gate_id[PK_MAX_GATE_ID_LEN + 1];
+    char gate_agent[PK_MAX_AGENT_LEN + 1];
+    char gate_rule[PK_MAX_RULE_LEN + 1];
+    char gate_cmd[PK_MAX_CMD_LEN + 1];
+    uint32_t gate_remaining_ms;
+    float gate_hold_progress;
+} ui_view_state_t;
+
+typedef struct {
+    ecg_engine_t ecg;
+    bool prev_gate_active;
+    bool top_dirty;
+    bool bot_dirty;
+    char last_agent[PK_MAX_AGENT_LEN + 1];
+    uint8_t last_dots[PK_MAX_DOTS];
+    char last_msg[PK_MAX_MSG_LEN + 1];
+    pk_agent_state_t last_state;
+    bool last_online;
+} ui_renderer_t;
+
+void ui_renderer_init(ui_renderer_t *ui);
+
+/**
+ * @brief Render one frame into `fb` (320x172 RGB565), returning dirty row span [out_y0, out_y1).
+ */
+void ui_renderer_render(ui_renderer_t *ui,
+                        uint16_t *fb,
+                        const ui_view_state_t *view,
+                        float dt_sec,
+                        uint32_t now_ms,
+                        int *out_y0,
+                        int *out_y1);
+
+#ifdef __cplusplus
+}
+#endif
