@@ -124,22 +124,29 @@ public final class ProcessRadar: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
+
         for agent in enrolledAgents where agent.isEnabled {
-            let matched = samples.filter { sample in
+            let roots = samples.filter { sample in
                 agent.matches(sample) && !exclusionPolicy.isProtected(sample)
             }
-            let pids = matched.map(\.pid)
-            let pgids = Array(Set(matched.map(\.pgid))).sorted()
-            let totalCPU = matched.reduce(0.0) { $0 + $1.cpuPercent }
-            let anyStopped = !matched.isEmpty && matched.allSatisfy(\.isStopped)
+            let tree = Self.collectProcessTree(
+                roots: roots,
+                childrenByPPID: childrenByPPID,
+                exclusionPolicy: exclusionPolicy
+            )
+            let pids = roots.map(\.pid)
+            let pgids = Array(Set(roots.map(\.pgid))).sorted()
+            let totalCPU = tree.reduce(0.0) { $0 + $1.cpuPercent }
+            let allStopped = !roots.isEmpty && roots.allSatisfy(\.isStopped)
 
             let state: AgentState
             let detail: String
 
-            if isSystemFrozen || anyStopped {
+            if isSystemFrozen || allStopped {
                 state = .frozen
-                detail = matched.isEmpty ? "FROZEN" : "FROZEN (\(matched.count)p)"
-            } else if matched.isEmpty {
+                detail = roots.isEmpty ? "FROZEN" : "FROZEN (\(roots.count)p)"
+            } else if roots.isEmpty {
                 state = .idle
                 detail = "NOT RUNNING"
             } else if totalCPU >= activeCPUThreshold {
@@ -285,5 +292,176 @@ public final class ProcessRadar: @unchecked Sendable {
             result.append(0)
         }
         return result
+    }
+
+    /// Collects all non-protected descendant processes reachable from `roots` via `ppid -> pid`.
+    /// Roots remain first in order so `primaryPID` stays anchored on the main app/process.
+    public static func collectProcessTree(
+        roots: [ProcessSample],
+        allSamples: [ProcessSample],
+        exclusionPolicy: ExclusionPolicy = ExclusionPolicy()
+    ) -> [ProcessSample] {
+        let childrenByPPID = Dictionary(grouping: allSamples, by: \.ppid)
+        return collectProcessTree(
+            roots: roots,
+            childrenByPPID: childrenByPPID,
+            exclusionPolicy: exclusionPolicy
+        )
+    }
+
+    static func collectProcessTree(
+        roots: [ProcessSample],
+        childrenByPPID: [Int32: [ProcessSample]],
+        exclusionPolicy: ExclusionPolicy
+    ) -> [ProcessSample] {
+        var result: [ProcessSample] = []
+        var visited = Set<Int32>()
+        var queue: [Int32] = []
+
+        for root in roots {
+            guard visited.insert(root.pid).inserted else { continue }
+            result.append(root)
+            queue.append(root.pid)
+        }
+
+        var cursor = 0
+        while cursor < queue.count {
+            let parentPID = queue[cursor]
+            cursor += 1
+            guard let children = childrenByPPID[parentPID] else { continue }
+            for child in children {
+                guard !exclusionPolicy.isProtected(child) else { continue }
+                guard visited.insert(child.pid).inserted else { continue }
+                result.append(child)
+                queue.append(child.pid)
+            }
+        }
+
+        return result
+    }
+
+    /// Computes total CPU% across `root` and all its non-protected descendants.
+    public static func aggregatedCPUPercent(
+        for root: ProcessSample,
+        in allSamples: [ProcessSample],
+        exclusionPolicy: ExclusionPolicy = ExclusionPolicy()
+    ) -> Double {
+        let tree = collectProcessTree(
+            roots: [root],
+            allSamples: allSamples,
+            exclusionPolicy: exclusionPolicy
+        )
+        return tree.reduce(0.0) { $0 + $1.cpuPercent }
+    }
+}
+
+/// Filters and ranks running processes for the opt-in process picker, hiding background helper noise by default.
+public enum ProcessPickerFilter {
+    private static let noiseNameSubstrings: [String] = [
+        "helper",
+        "renderer",
+        "crashpad",
+        "shipit",
+        "widget",
+        "aperitif",
+        "resource-monitor",
+        "font-daemon",
+        "xpcservice",
+        "quicklook",
+        "thumbnail",
+        "mdworker",
+        "gpu-process",
+        "plug-in",
+        "plugin",
+        "extension"
+    ]
+
+    private static let noisePathSubstrings: [String] = [
+        "/contents/frameworks/",
+        "/plugins/",
+        ".appex/",
+        "/xpcservices/",
+        "/helpers/"
+    ]
+
+    private static let noiseBundleSuffixes: [String] = [
+        ".helper",
+        ".renderer",
+        ".widget",
+        ".extension",
+        ".xpc",
+        ".shipit"
+    ]
+
+    public static func isNoiseHelperProcess(_ sample: ProcessSample) -> Bool {
+        let lowerName = sample.name.lowercased()
+        if noiseNameSubstrings.contains(where: { lowerName.contains($0) }) {
+            return true
+        }
+        if let path = sample.executablePath?.lowercased(),
+           noisePathSubstrings.contains(where: { path.contains($0) }) {
+            return true
+        }
+        if let bundle = sample.bundleIdentifier?.lowercased(),
+           noiseBundleSuffixes.contains(where: { bundle.hasSuffix($0) }) {
+            return true
+        }
+        return false
+    }
+
+    public static func filterSelectable(
+        samples: [ProcessSample],
+        enrolledAgents: [EnrolledAgent],
+        userExclusions: [UserExclusionEntry],
+        searchText: String = "",
+        includeHelpers: Bool = false
+    ) -> [ProcessSample] {
+        let enrolledNames = Set(enrolledAgents.map { $0.processName.lowercased() })
+        let userExcludedNames = Set(userExclusions.map { $0.processName.lowercased() })
+        let policy = ExclusionPolicy(userExclusions: userExclusions)
+        let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
+
+        // Precompute tree CPU per PID for stable ranking and deduplication.
+        var treeCPUByPID: [Int32: Double] = [:]
+        var bestByKey: [String: ProcessSample] = [:]
+
+        for sample in samples {
+            if policy.isSystemProtected(sample) { continue }
+            if userExcludedNames.contains(sample.name.lowercased()) { continue }
+            if enrolledNames.contains(sample.name.lowercased()) { continue }
+            if !includeHelpers && isNoiseHelperProcess(sample) { continue }
+
+            let treeCPU = ProcessRadar.collectProcessTree(
+                roots: [sample],
+                childrenByPPID: childrenByPPID,
+                exclusionPolicy: policy
+            ).reduce(0.0) { $0 + $1.cpuPercent }
+            treeCPUByPID[sample.pid] = treeCPU
+
+            let key = "\(sample.name.lowercased())|\(sample.bundleIdentifier ?? "")"
+            if let existing = bestByKey[key] {
+                let existingCPU = treeCPUByPID[existing.pid] ?? existing.cpuPercent
+                if (sample.isGUIApp && !existing.isGUIApp) || treeCPU > existingCPU {
+                    bestByKey[key] = sample
+                }
+            } else {
+                bestByKey[key] = sample
+            }
+        }
+
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return bestByKey.values
+            .filter {
+                needle.isEmpty ||
+                $0.name.lowercased().contains(needle) ||
+                ($0.bundleIdentifier?.lowercased().contains(needle) ?? false)
+            }
+            .sorted { lhs, rhs in
+                if lhs.isGUIApp != rhs.isGUIApp { return lhs.isGUIApp && !rhs.isGUIApp }
+                let lhsCPU = treeCPUByPID[lhs.pid] ?? lhs.cpuPercent
+                let rhsCPU = treeCPUByPID[rhs.pid] ?? rhs.cpuPercent
+                if lhsCPU != rhsCPU { return lhsCPU > rhsCPU }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
     }
 }

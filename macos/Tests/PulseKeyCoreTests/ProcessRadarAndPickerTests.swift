@@ -1,0 +1,184 @@
+import XCTest
+@testable import PulseKeyCore
+
+final class ProcessRadarAndPickerTests: XCTestCase {
+    func testProcessRadarAggregatesDescendantTreeCPUWhileAnchoringPrimaryPID() {
+        let radar = ProcessRadar(activeCPUThreshold: 3.0)
+        let agent = EnrolledAgent(
+            displayName: "Antigravity",
+            processName: "Antigravity",
+            bundleIdentifier: "com.google.antigravity",
+            isEnabled: true
+        )
+
+        let samples: [ProcessSample] = [
+            ProcessSample(
+                pid: 100,
+                pgid: 100,
+                ppid: 1,
+                name: "Antigravity",
+                bundleIdentifier: "com.google.antigravity",
+                executablePath: "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+                cpuPercent: 0.5,
+                isGUIApp: true
+            ),
+            ProcessSample(
+                pid: 101,
+                pgid: 100,
+                ppid: 100,
+                name: "Antigravity Helper (Renderer)",
+                executablePath: "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer)",
+                cpuPercent: 12.0,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 102,
+                pgid: 100,
+                ppid: 101,
+                name: "language_server",
+                executablePath: "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+                cpuPercent: 8.5,
+                isGUIApp: false
+            ),
+            // Unrelated process should not be counted
+            ProcessSample(
+                pid: 200,
+                pgid: 200,
+                ppid: 1,
+                name: "Safari",
+                bundleIdentifier: "com.apple.Safari",
+                cpuPercent: 40.0,
+                isGUIApp: true
+            )
+        ]
+
+        let statuses = radar.evaluate(
+            enrolledAgents: [agent],
+            samples: samples,
+            isSystemFrozen: false,
+            exclusionPolicy: ExclusionPolicy()
+        )
+
+        XCTAssertEqual(statuses.count, 1)
+        let status = statuses[0]
+        XCTAssertEqual(status.state, .running)
+        XCTAssertEqual(status.primaryPID, 100)
+        XCTAssertEqual(status.matchingPIDs, [100])
+        XCTAssertEqual(status.totalCPUPercent, 21.0, accuracy: 0.01)
+    }
+
+    func testProcessTreeSkipsProtectedDescendantsAndHandlesCycles() {
+        let policy = ExclusionPolicy(userExclusions: [
+            UserExclusionEntry(processName: "excluded-worker")
+        ])
+
+        let root = ProcessSample(pid: 500, pgid: 500, ppid: 502, name: "T3 Code (Beta)", cpuPercent: 1.0, isGUIApp: true)
+        let worker = ProcessSample(pid: 501, pgid: 500, ppid: 500, name: "node", cpuPercent: 9.0, isGUIApp: false)
+        let cycleNode = ProcessSample(pid: 502, pgid: 500, ppid: 501, name: "sub-runner", cpuPercent: 4.0, isGUIApp: false)
+        let excludedChild = ProcessSample(pid: 503, pgid: 503, ppid: 500, name: "excluded-worker", cpuPercent: 50.0, isGUIApp: false)
+        let protectedChild = ProcessSample(pid: 504, pgid: 504, ppid: 500, name: "sshd", cpuPercent: 30.0, isGUIApp: false)
+
+        let all = [root, worker, cycleNode, excludedChild, protectedChild]
+        let cpu = ProcessRadar.aggregatedCPUPercent(for: root, in: all, exclusionPolicy: policy)
+        XCTAssertEqual(cpu, 14.0, accuracy: 0.01)
+    }
+
+    func testProcessPickerFiltersHelperNoiseAndPreservesMainAppsAndCLIs() {
+        let samples: [ProcessSample] = [
+            ProcessSample(
+                pid: 10, pgid: 10, ppid: 1,
+                name: "Antigravity",
+                bundleIdentifier: "com.google.antigravity",
+                executablePath: "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+                cpuPercent: 0.4,
+                isGUIApp: true
+            ),
+            ProcessSample(
+                pid: 11, pgid: 10, ppid: 10,
+                name: "Antigravity Helper (Renderer)",
+                executablePath: "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer)",
+                cpuPercent: 15.0,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 12, pgid: 12, ppid: 10,
+                name: "ShipIt",
+                executablePath: "/Applications/Antigravity.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt",
+                cpuPercent: 0.1,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 20, pgid: 20, ppid: 1,
+                name: "T3 Code (Beta)",
+                bundleIdentifier: "dev.t3.code",
+                executablePath: "/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)",
+                cpuPercent: 1.0,
+                isGUIApp: true
+            ),
+            ProcessSample(
+                pid: 21, pgid: 20, ppid: 20,
+                name: "T3 Code (Beta) Helper",
+                executablePath: "/Applications/T3 Code (Beta).app/Contents/Frameworks/T3 Code (Beta) Helper.app/Contents/MacOS/T3 Code (Beta) Helper",
+                cpuPercent: 3.0,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 22, pgid: 20, ppid: 20,
+                name: "t3-resource-monitor",
+                executablePath: "/Applications/T3 Code (Beta).app/Contents/Resources/resource-monitor/t3-resource-monitor",
+                cpuPercent: 0.2,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 30, pgid: 30, ppid: 1,
+                name: "codex",
+                executablePath: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                cpuPercent: 2.5,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 31, pgid: 31, ppid: 1,
+                name: "CodexBarWidget",
+                bundleIdentifier: "com.steipete.codexbar.widget",
+                executablePath: "/Applications/CodexBar.app/Contents/PlugIns/CodexBarWidget.appex/Contents/MacOS/CodexBarWidget",
+                cpuPercent: 0.1,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 32, pgid: 32, ppid: 1,
+                name: "Codex (Aperitif)",
+                executablePath: "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)",
+                cpuPercent: 0.5,
+                isGUIApp: false
+            ),
+            ProcessSample(
+                pid: 40, pgid: 40, ppid: 1,
+                name: "Terminal",
+                bundleIdentifier: "com.apple.Terminal",
+                executablePath: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                cpuPercent: 0.3,
+                isGUIApp: true
+            )
+        ]
+
+        let filtered = ProcessPickerFilter.filterSelectable(
+            samples: samples,
+            enrolledAgents: [],
+            userExclusions: [],
+            includeHelpers: false
+        )
+        let names = filtered.map(\.name)
+        XCTAssertEqual(Set(names), Set(["Antigravity", "T3 Code (Beta)", "Terminal", "codex"]))
+        // Antigravity tree CPU (0.4 + 15.0 + 0.1 = 15.5) > T3 Code tree CPU (1.0 + 3.0 + 0.2 = 4.2) > Terminal (0.3)
+        XCTAssertEqual(names.first, "Antigravity")
+
+        let withHelpers = ProcessPickerFilter.filterSelectable(
+            samples: samples,
+            enrolledAgents: [],
+            userExclusions: [],
+            includeHelpers: true
+        )
+        XCTAssertTrue(withHelpers.map(\.name).contains("Antigravity Helper (Renderer)"))
+        XCTAssertTrue(withHelpers.map(\.name).contains("CodexBarWidget"))
+    }
+}

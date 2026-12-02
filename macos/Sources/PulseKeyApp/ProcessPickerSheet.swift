@@ -6,28 +6,41 @@ struct ProcessPickerPopover: View {
     @Environment(\.dismiss) private var dismiss
     let store: PulseKeyStore
     @State private var query: String = ""
+    @State private var showHelpers: Bool = false
 
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("搜索运行中应用或进程", text: $query)
-                    .textFieldStyle(.plain)
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("搜索运行中应用或进程", text: $query)
+                        .textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
-            }
-            .padding(8)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                .padding(8)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
 
-            let candidates = store.selectableProcessSamples(searchText: query)
+                Button {
+                    showHelpers.toggle()
+                } label: {
+                    Image(systemName: showHelpers ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(showHelpers ? Color.accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(showHelpers ? "隐藏辅助子进程" : "显示辅助子进程")
+            }
+
+            let candidates = store.selectableProcessSamples(searchText: query, includeHelpers: showHelpers)
             if candidates.isEmpty {
                 ContentUnavailableView(
                     "无可选进程",
@@ -36,6 +49,7 @@ struct ProcessPickerPopover: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(candidates) { sample in
+                    let treeCPU = store.treeCPUPercent(for: sample)
                     Button {
                         store.enrollProcess(sample)
                         dismiss()
@@ -58,8 +72,8 @@ struct ProcessPickerPopover: View {
 
                             Spacer()
 
-                            if sample.cpuPercent >= 0.5 {
-                                Text(String(format: "%.0f%%", sample.cpuPercent))
+                            if treeCPU >= 0.5 {
+                                Text(String(format: "%.0f%%", treeCPU))
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }

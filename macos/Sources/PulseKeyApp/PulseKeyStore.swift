@@ -254,36 +254,26 @@ public final class PulseKeyStore {
         return nil
     }
 
-    public func selectableProcessSamples(searchText: String) -> [ProcessSample] {
-        let enrolledNames = Set(preferences.enrolledAgents.map { $0.processName.lowercased() })
-        let userExcludedNames = Set(preferences.userExclusions.map { $0.processName.lowercased() })
+    public func selectableProcessSamples(
+        searchText: String,
+        includeHelpers: Bool = false
+    ) -> [ProcessSample] {
+        ProcessPickerFilter.filterSelectable(
+            samples: liveSamples,
+            enrolledAgents: preferences.enrolledAgents,
+            userExclusions: preferences.userExclusions,
+            searchText: searchText,
+            includeHelpers: includeHelpers
+        )
+    }
+
+    public func treeCPUPercent(for sample: ProcessSample) -> Double {
         let policy = ExclusionPolicy(userExclusions: preferences.userExclusions)
-
-        // Deduplicate by process name + bundleID, prioritizing GUI apps and higher CPU.
-        var bestByKey: [String: ProcessSample] = [:]
-        for sample in liveSamples {
-            if policy.isSystemProtected(sample) { continue }
-            if userExcludedNames.contains(sample.name.lowercased()) { continue }
-            if enrolledNames.contains(sample.name.lowercased()) { continue }
-
-            let key = "\(sample.name.lowercased())|\(sample.bundleIdentifier ?? "")"
-            if let existing = bestByKey[key] {
-                if (sample.isGUIApp && !existing.isGUIApp) || sample.cpuPercent > existing.cpuPercent {
-                    bestByKey[key] = sample
-                }
-            } else {
-                bestByKey[key] = sample
-            }
-        }
-
-        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return bestByKey.values
-            .filter { needle.isEmpty || $0.name.lowercased().contains(needle) || ($0.bundleIdentifier?.lowercased().contains(needle) ?? false) }
-            .sorted { lhs, rhs in
-                if lhs.isGUIApp != rhs.isGUIApp { return lhs.isGUIApp && !rhs.isGUIApp }
-                if lhs.cpuPercent != rhs.cpuPercent { return lhs.cpuPercent > rhs.cpuPercent }
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
+        return ProcessRadar.aggregatedCPUPercent(
+            for: sample,
+            in: liveSamples,
+            exclusionPolicy: policy
+        )
     }
 
     public var systemProtectedNames: [String] {
