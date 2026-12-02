@@ -37,13 +37,8 @@ static int s_dma_pending = 0;
 
 static void wait_one_dma_slot(void)
 {
-    if (s_dma_pending > 0 && s_dma_done_sem) {
-        if (xSemaphoreTake(s_dma_done_sem, pdMS_TO_TICKS(200)) == pdTRUE) {
-            s_dma_pending--;
-        } else {
-            s_dma_pending = 0;
-        }
-    }
+    xSemaphoreTake(s_dma_done_sem, portMAX_DELAY);
+    s_dma_pending--;
 }
 
 static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t panel_io,
@@ -121,6 +116,14 @@ bool display_driver_init(void)
 
     if (!s_fb[0] || !s_fb[1] || !s_dma_buf[0] || !s_dma_buf[1]) {
         ESP_LOGE(TAG, "Framebuffer / DMA allocation failed");
+        for (int i = 0; i < 2; i++) {
+            heap_caps_free(s_fb[i]);
+            heap_caps_free(s_dma_buf[i]);
+            s_fb[i] = NULL;
+            s_dma_buf[i] = NULL;
+        }
+        vSemaphoreDelete(s_dma_done_sem);
+        s_dma_done_sem = NULL;
         return false;
     }
 
@@ -161,7 +164,8 @@ bool display_driver_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_set_gap(s_panel, LCD_X_GAP, LCD_Y_GAP));
 
     // Flush clean black screen before enabling display and backlight
-    display_present_rows(0, LCD_HEIGHT);
+    const display_region_t full = {0, 0, LCD_WIDTH, LCD_HEIGHT};
+    display_present(&full, 1);
     while (s_dma_pending > 0) {
         wait_one_dma_slot();
     }
@@ -196,31 +200,38 @@ static inline void bswap_copy_pixels(uint16_t *dst, const uint16_t *src, size_t 
     }
 }
 
-void display_present_rows(int y_start, int y_end)
+void display_present(const display_region_t *regions, size_t count)
 {
-    if (!s_panel) return;
-    if (y_start < 0) y_start = 0;
-    if (y_end > LCD_HEIGHT) y_end = LCD_HEIGHT;
-    if (y_start >= y_end) return;
+    if (!s_panel || !regions || count == 0) return;
 
     const uint16_t *front = s_fb[s_back_idx];
-    // Swap back index immediately so next frame renders into the opposite buffer cleanly
     s_back_idx ^= 1;
 
-    // True 2-slot ping-pong DMA pipeline: only wait when reusing a still-busy slot
-    for (int y = y_start; y < y_end; y += DMA_STRIP_ROWS) {
-        int rows = y_end - y;
-        if (rows > DMA_STRIP_ROWS) rows = DMA_STRIP_ROWS;
+    for (size_t i = 0; i < count; i++) {
+        const display_region_t *r = &regions[i];
+        if (r->x < 0 || r->y < 0 || r->w <= 0 || r->h <= 0 ||
+            r->w > LCD_WIDTH - r->x || r->h > LCD_HEIGHT - r->y) continue;
+        int strip_rows = DMA_STRIP_PIXELS / r->w;
+        int y_end = r->y + r->h;
+        for (int y = r->y; y < y_end; y += strip_rows) {
+            int rows = y_end - y;
+            if (rows > strip_rows) rows = strip_rows;
 
-        while (s_dma_pending >= 2) {
-            wait_one_dma_slot();
-        }
+            if (s_dma_pending == 2) wait_one_dma_slot();
 
-        bswap_copy_pixels(s_dma_buf[s_dma_idx], &front[y * LCD_WIDTH], (size_t)rows * LCD_WIDTH);
-        s_dma_pending++;
-        if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_WIDTH, y + rows, s_dma_buf[s_dma_idx]) != ESP_OK) {
-            s_dma_pending--;
+            uint16_t *dma = s_dma_buf[s_dma_idx];
+            const uint16_t *src = &front[y * LCD_WIDTH + r->x];
+            if (r->w == LCD_WIDTH) {
+                bswap_copy_pixels(dma, src, (size_t)rows * LCD_WIDTH);
+            } else {
+                for (int row = 0; row < rows; row++) {
+                    bswap_copy_pixels(dma + row * r->w, src + row * LCD_WIDTH, (size_t)r->w);
+                }
+            }
+            if (esp_lcd_panel_draw_bitmap(s_panel, r->x, y, r->x + r->w, y + rows, dma) == ESP_OK) {
+                s_dma_pending++;
+                s_dma_idx ^= 1;
+            }
         }
-        s_dma_idx ^= 1;
     }
 }

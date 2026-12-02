@@ -23,13 +23,12 @@
 #define LCD_SPI_HOST              1   // SPI2_HOST
 #define LCD_SPI_PCLK_HZ           (40 * 1000 * 1000)
 
-// Layout geometry (total height = 24 + 104 + 44 = 172)
-#define UI_TOP_BAR_Y              0
-#define UI_TOP_BAR_H              24
-#define UI_SCOPE_Y                24
-#define UI_SCOPE_H                104
-#define UI_BOT_BAR_Y              128
-#define UI_BOT_BAR_H              44
+// Landscape scope, readout column, and status strip beneath the scope.
+#define UI_SCOPE_W                244
+#define UI_SCOPE_Y                2
+#define UI_SCOPE_H                148
+#define UI_SIDEBAR_X              UI_SCOPE_W
+#define UI_STATUS_Y               (UI_SCOPE_Y + UI_SCOPE_H)
 
 // Onboard WS2812 RGB LED
 #define PIN_RGB_LED               38
@@ -41,6 +40,14 @@
 
 // Frame pacing & timing
 #define TARGET_FPS                60
-#define FRAME_PERIOD_MS           16
+#define STANDBY_BPM               58
 #define HOST_TELEMETRY_TIMEOUT_MS 5000
 #define HELLO_RETRY_INTERVAL_MS   2000
+
+static inline unsigned frame_period_ticks(unsigned tick_rate, unsigned *remainder)
+{
+    // At 1 kHz the fractional tick schedule repeats 16, 17, 17 ms.
+    unsigned ticks = tick_rate + *remainder;
+    *remainder = ticks % TARGET_FPS;
+    return ticks / TARGET_FPS;
+}

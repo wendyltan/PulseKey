@@ -3,8 +3,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAIN_DIR="$(cd "$SCRIPT_DIR/../main" && pwd)"
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pulsekey-tests.XXXXXX")"
+TEST_BIN="$BUILD_DIR/test_firmware_logic"
+trap 'rm -rf -- "$BUILD_DIR"' EXIT
 
-cc -std=c11 -Wall -Wextra -Werror -O2 \
+flags=(-O2)
+if [ "${SANITIZE:-0}" = 1 ]; then
+  flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+fi
+
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror "${flags[@]}" \
   -I"$MAIN_DIR" \
   "$SCRIPT_DIR/test_firmware_logic.c" \
   "$MAIN_DIR/protocol.c" \
@@ -14,7 +22,6 @@ cc -std=c11 -Wall -Wextra -Werror -O2 \
   "$MAIN_DIR/ui_renderer.c" \
   "$MAIN_DIR/button_input.c" \
   -lm \
-  -o "$SCRIPT_DIR/test_firmware_logic_bin"
+  -o "$TEST_BIN"
 
-trap 'rm -f "$SCRIPT_DIR/test_firmware_logic_bin"' EXIT
-python3 "$SCRIPT_DIR/test_protocol_vectors.py"
+python3 "$SCRIPT_DIR/test_protocol_vectors.py" "$TEST_BIN"

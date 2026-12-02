@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "display_driver.h"
 #include "protocol.h"
 #include "ecg_synth.h"
 
@@ -45,29 +46,36 @@ typedef struct {
     bool used_host_clock;
     pk_rgb8_t rgb_color;
     float rgb_flash;
-    bool prev_gate_active;
-    bool top_dirty;
-    bool bot_dirty;
+    bool redraw_all;
+    bool gate_shown;
+    bool last_gate_pulse;
+    uint32_t last_gate_seconds;
+    float last_gate_progress;
+    char last_gate_agent[PK_MAX_AGENT_LEN + 1];
+    char last_gate_rule[PK_MAX_RULE_LEN + 1];
+    char last_gate_cmd[PK_MAX_CMD_LEN + 1];
     char last_agent[PK_MAX_AGENT_LEN + 1];
     uint8_t last_dots[PK_MAX_DOTS];
     char last_msg[PK_MAX_MSG_LEN + 1];
     uint16_t last_bpm;
+    uint16_t last_readout_color;
     pk_agent_state_t last_state;
     bool last_online;
 } ui_renderer_t;
 
 void ui_renderer_init(ui_renderer_t *ui);
 
+#define UI_MAX_DIRTY_REGIONS 5
+
 /**
- * @brief Render one frame into `fb` (320x172 RGB565), returning dirty row span [out_y0, out_y1).
+ * @brief Render one frame into a 320x172 RGB565 framebuffer, returning its dirty rectangle count.
  */
-void ui_renderer_render(ui_renderer_t *ui,
-                        uint16_t *fb,
-                        const ui_view_state_t *view,
-                        float dt_sec,
-                        uint32_t now_ms,
-                        int *out_y0,
-                        int *out_y1);
+size_t ui_renderer_render(ui_renderer_t *ui,
+                          uint16_t *fb,
+                          const ui_view_state_t *view,
+                          float dt_sec,
+                          uint32_t now_ms,
+                          display_region_t dirty[UI_MAX_DIRTY_REGIONS]);
 
 #ifdef __cplusplus
 }
