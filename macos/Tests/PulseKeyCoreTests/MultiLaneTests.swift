@@ -82,7 +82,8 @@ final class MultiLaneTests: XCTestCase {
         let start = DispatchTime(uptimeNanoseconds: 1)
         let metadata = [T3ActiveThread(provider: "codex", model: "gpt-6.2-sol", effort: "high")]
         var reads = 0
-        func read() -> [T3ActiveThread] { reads += 1; return metadata }
+        var nextResult: [T3ActiveThread]? = metadata
+        func read() -> [T3ActiveThread]? { reads += 1; return nextResult }
         XCTAssertTrue(poll.update(statuses: [status(disabled, pid: 10), status(enrolled, pid: nil),
                                              status(other, pid: 11)], now: start, read: read).isEmpty)
         XCTAssertEqual(reads, 0)
@@ -90,8 +91,11 @@ final class MultiLaneTests: XCTestCase {
         XCTAssertEqual(poll.update(statuses: live, now: start, read: read), metadata)
         XCTAssertEqual(poll.update(statuses: live, now: start + .milliseconds(500), read: read), metadata)
         XCTAssertEqual(reads, 1)
+        // Transient SQLITE_BUSY (nil) retains cached threads without flickering to empty
+        nextResult = nil
         XCTAssertEqual(poll.update(statuses: live, now: start + .seconds(1), read: read), metadata)
         XCTAssertEqual(reads, 2)
+        nextResult = metadata
         XCTAssertTrue(poll.update(statuses: [], now: start + .seconds(2), read: read).isEmpty)
         XCTAssertEqual(reads, 2)
     }
@@ -108,12 +112,14 @@ final class MultiLaneTests: XCTestCase {
             CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT, ordinal INTEGER, provider TEXT, status TEXT, payload_json TEXT);
             INSERT INTO orchestration_v2_projection_threads VALUES
                 ('a', '{}'), ('b', '{"modelSelection":{"model":"gpt-6.2-sol","options":{"thought_level":"high"}}}'),
-                ('c', '{}');
+                ('c', '{}'), ('d', '{"modelSelection":{"model":"stale-model"}}');
             INSERT INTO orchestration_v2_projection_runs VALUES
                 ('a', 1, 'antigravity', 'running', '{}'),
                 ('a', 2, 'antigravity', 'running', '{"modelSelection":{"model":"gemini-4-hydrogen","options":[{"id":"effort","value":"high"}]}}'),
                 ('b', 1, 'codex', 'running', '{"modelSelection":{"options":[{"id":"unrelated","value":true}]}}'),
                 ('c', 1, 'claude', 'completed', '{}'),
+                ('d', 1, 'codex', 'running', '{}'),
+                ('d', 2, 'codex', 'completed', '{}'),
                 ('orphan', 1, 'codex', 'running', '{}');
             """#
         let fixtureResult = sqlite3_exec(db, schema, nil, nil, nil)

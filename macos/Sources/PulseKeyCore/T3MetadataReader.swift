@@ -16,12 +16,20 @@ public struct T3MetadataReader: Sendable {
     }
 
     func runningThreads() -> [T3ActiveThread] {
+        readRunningThreads() ?? []
+    }
+
+    /// Reads currently active T3 threads. Returns `nil` on transient SQLite lock (`SQLITE_BUSY`/`SQLITE_LOCKED`)
+    /// so callers can retain the last known threads without flickering back to single-lane.
+    func readRunningThreads() -> [T3ActiveThread]? {
         var database: OpaquePointer?
         let result = sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
         defer { sqlite3_close(database) }
+        if result == SQLITE_BUSY || result == SQLITE_LOCKED { return nil }
         guard result == SQLITE_OK else { return [] }
+        sqlite3_busy_timeout(database, 5)
 
-        // Fetch only model metadata from the latest running run for each thread.
+        // Fetch only model metadata from threads whose latest run (highest ordinal) is still running.
         let query = """
             SELECT r.provider,
                 CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.modelSelection.model') END,
@@ -34,12 +42,14 @@ public struct T3MetadataReader: Sendable {
             JOIN orchestration_v2_projection_threads AS t ON t.thread_id = r.thread_id
             WHERE r.status = 'running' AND r.ordinal = (
                 SELECT max(latest.ordinal) FROM orchestration_v2_projection_runs AS latest
-                WHERE latest.thread_id = r.thread_id AND latest.status = 'running'
+                WHERE latest.thread_id = r.thread_id
             )
             ORDER BY r.thread_id
             """
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK else { return [] }
+        let prepareResult = sqlite3_prepare_v2(database, query, -1, &statement, nil)
+        if prepareResult == SQLITE_BUSY || prepareResult == SQLITE_LOCKED { return nil }
+        guard prepareResult == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
 
         func text(_ column: Int32) -> String? {
@@ -55,6 +65,7 @@ public struct T3MetadataReader: Sendable {
                 threads.append(T3ActiveThread(provider: provider, model: text(1) ?? text(3),
                                               effort: Self.effort(in: text(2)) ?? Self.effort(in: text(4))))
             case SQLITE_DONE: return threads
+            case SQLITE_BUSY, SQLITE_LOCKED: return nil
             default: return []
             }
         }
@@ -87,7 +98,7 @@ struct T3MetadataPoll {
     mutating func update(
         statuses: [AgentLiveStatus],
         now: DispatchTime,
-        read: () -> [T3ActiveThread]
+        read: () -> [T3ActiveThread]?
     ) -> [T3ActiveThread] {
         guard statuses.contains(where: {
             $0.agent.isEnabled && $0.agent.isT3Code && $0.primaryPID != nil && $0.state != .frozen
@@ -98,7 +109,9 @@ struct T3MetadataPoll {
         }
         if now >= nextRead {
             nextRead = now + .seconds(1)
-            threads = read()
+            if let updated = read() {
+                threads = updated
+            }
         }
         return threads
     }

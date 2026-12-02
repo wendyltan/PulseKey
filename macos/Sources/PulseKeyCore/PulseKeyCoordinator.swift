@@ -236,7 +236,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
     public func start(startSocketServer: Bool = true) {
         refreshPortsAndAutoConnect()
-        refreshProcessesAndTelemetry()
+        queue.async { [weak self] in
+            self?.refreshProcessesAndTelemetry()
+        }
 
         if startSocketServer {
             let server = GateSocketServer(socketPath: socketPath) { [weak self] request, respond in
@@ -476,7 +478,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         )
         agentStatuses = statuses
         let threads = t3MetadataPoll.update(statuses: statuses, now: sampleTime) {
-            t3MetadataReader.runningThreads()
+            t3MetadataReader.readRunningThreads()
         }
         let telemetry = radar.buildTelemetry(
             statuses: statuses,
