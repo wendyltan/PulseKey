@@ -41,7 +41,13 @@ static int hex_val(char ch)
     return -1;
 }
 
-static bool parse_json_string(json_cursor_t *c, char *out, size_t out_cap, bool ascii_sanitize)
+typedef enum {
+    JSON_STRING_RAW,
+    JSON_STRING_DISPLAY,
+    JSON_STRING_PRINTABLE,
+} json_string_mode_t;
+
+static bool parse_json_string(json_cursor_t *c, char *out, size_t out_cap, json_string_mode_t mode)
 {
     skip_ws(c);
     if (c->p >= c->end || *c->p != '"') {
@@ -71,11 +77,11 @@ static bool parse_json_string(json_cursor_t *c, char *out, size_t out_cap, bool 
             case '"':  decoded = '"'; break;
             case '\\': decoded = '\\'; break;
             case '/':  decoded = '/'; break;
-            case 'b':  decoded = ' '; break;
-            case 'f':  decoded = ' '; break;
-            case 'n':  decoded = ' '; break;
-            case 'r':  decoded = ' '; break;
-            case 't':  decoded = ' '; break;
+            case 'b':
+            case 'f':
+            case 'n':
+            case 'r':
+            case 't':  decoded = mode == JSON_STRING_PRINTABLE ? 0 : ' '; break;
             case 'u': {
                 if (c->end - c->p < 4) {
                     return false;
@@ -87,7 +93,8 @@ static bool parse_json_string(json_cursor_t *c, char *out, size_t out_cap, bool 
                     v = (v << 4) | hv;
                 }
                 c->p += 4;
-                decoded = (v >= 0x20 && v <= 0x7E) ? (unsigned char)v : (unsigned char)'?';
+                decoded = (v >= 0x20 && v <= 0x7E) ? (unsigned char)v :
+                    (mode == JSON_STRING_PRINTABLE ? 0 : '?');
                 break;
             }
             default:
@@ -95,15 +102,11 @@ static bool parse_json_string(json_cursor_t *c, char *out, size_t out_cap, bool 
             }
         }
         if (out && out_cap > 0 && idx + 1 < out_cap) {
-            if (ascii_sanitize) {
-                if (decoded >= 0x20 && decoded <= 0x7E) {
-                    out[idx++] = (char)decoded;
-                } else if ((decoded & 0xC0) == 0xC0) {
-                    // Replace start of non-ASCII UTF-8 sequence with '?' and skip continuation bytes
-                    out[idx++] = '?';
-                }
-            } else {
+            if (mode == JSON_STRING_RAW || (decoded >= 0x20 && decoded <= 0x7E)) {
                 out[idx++] = (char)decoded;
+            } else if (mode == JSON_STRING_DISPLAY && (decoded & 0xC0) == 0xC0) {
+                // Replace the start of a non-ASCII UTF-8 sequence and skip continuation bytes.
+                out[idx++] = '?';
             }
         }
     }
@@ -269,7 +272,7 @@ static bool skip_json_object(json_cursor_t *c, int depth)
         return true;
     }
     while (c->p < c->end) {
-        if (!parse_json_string(c, NULL, 0, false)) {
+        if (!parse_json_string(c, NULL, 0, JSON_STRING_RAW)) {
             return false;
         }
         if (!expect_char(c, ':')) {
@@ -300,7 +303,7 @@ static bool skip_json_value(json_cursor_t *c, int depth)
     }
     char ch = *c->p;
     if (ch == '"') {
-        return parse_json_string(c, NULL, 0, false);
+        return parse_json_string(c, NULL, 0, JSON_STRING_RAW);
     }
     if (ch == '{') {
         return skip_json_object(c, depth);
@@ -393,10 +396,10 @@ static bool parse_lane(json_cursor_t c, pk_pulse_lane_t *lane)
     do {
         char key[16];
         double number;
-        if (!parse_json_string(&c, key, sizeof(key), false) || !expect_char(&c, ':')) return false;
+        if (!parse_json_string(&c, key, sizeof(key), JSON_STRING_RAW) || !expect_char(&c, ':')) return false;
         if (strcmp(key, "tag") == 0) {
             char tag[PK_MAX_LANE_TAG_LEN + 2];
-            if (!parse_json_string(&c, tag, sizeof(tag), false)) return false;
+            if (!parse_json_string(&c, tag, sizeof(tag), JSON_STRING_RAW)) return false;
             size_t len = strlen(tag);
             if (len == 0 || len > PK_MAX_LANE_TAG_LEN) return false;
             for (size_t i = 0; i < len; i++) {
@@ -406,7 +409,7 @@ static bool parse_lane(json_cursor_t c, pk_pulse_lane_t *lane)
             fields |= 1U;
         } else if (strcmp(key, "color") == 0) {
             char color[9];
-            if (!parse_json_string(&c, color, sizeof(color), false) ||
+            if (!parse_json_string(&c, color, sizeof(color), JSON_STRING_RAW) ||
                 !pk_parse_hex_color(color, &lane->color)) return false;
             fields |= 2U;
         } else if (strcmp(key, "bpm") == 0) {
@@ -419,7 +422,7 @@ static bool parse_lane(json_cursor_t c, pk_pulse_lane_t *lane)
             fields |= 8U;
         } else if (strcmp(key, "state") == 0) {
             char state[16];
-            if (!parse_json_string(&c, state, sizeof(state), false)) return false;
+            if (!parse_json_string(&c, state, sizeof(state), JSON_STRING_RAW)) return false;
             lane->state = parse_agent_state(state);
             if (lane->state == PK_STATE_IDLE && strcmp(state, "idle") != 0) return false;
             fields |= 16U;
@@ -505,6 +508,7 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
     bool has_rgb = false;
     int64_t hold_ms = 1000;
     bool has_hold_ms = false;
+    json_cursor_t welcome = {0};
 
     int64_t ts = 0;
     bool has_ts = false;
@@ -521,7 +525,7 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
     bool closed = false;
     while (c.p < c.end) {
         char key[32] = {0};
-        if (!parse_json_string(&c, key, sizeof(key), false)) {
+        if (!parse_json_string(&c, key, sizeof(key), JSON_STRING_RAW)) {
             return false;
         }
         if (!expect_char(&c, ':')) {
@@ -529,15 +533,15 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
         }
 
         if (strcmp(key, "t") == 0) {
-            if (!parse_json_string(&c, type_str, sizeof(type_str), true)) return false;
+            if (!parse_json_string(&c, type_str, sizeof(type_str), JSON_STRING_DISPLAY)) return false;
             has_type = true;
         } else if (strcmp(key, "v") == 0) {
             if (!parse_json_int64(&c, &version_val)) return false;
         } else if (strcmp(key, "agent") == 0) {
-            if (!parse_json_string(&c, agent, sizeof(agent), true)) return false;
+            if (!parse_json_string(&c, agent, sizeof(agent), JSON_STRING_DISPLAY)) return false;
             has_agent = true;
         } else if (strcmp(key, "state") == 0) {
-            if (!parse_json_string(&c, state_str, sizeof(state_str), true)) return false;
+            if (!parse_json_string(&c, state_str, sizeof(state_str), JSON_STRING_DISPLAY)) return false;
             has_state = true;
         } else if (strcmp(key, "bpm") == 0) {
             if (!parse_json_int64(&c, &bpm_val)) return false;
@@ -546,13 +550,13 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
             if (!parse_json_number_double(&c, &amp_val)) return false;
             has_amp = true;
         } else if (strcmp(key, "color") == 0) {
-            if (!parse_json_string(&c, color_str, sizeof(color_str), true)) return false;
+            if (!parse_json_string(&c, color_str, sizeof(color_str), JSON_STRING_DISPLAY)) return false;
             has_color = true;
         } else if (strcmp(key, "dots") == 0) {
             if (!parse_dots_array(&c, dots)) return false;
             has_dots = true;
         } else if (strcmp(key, "msg") == 0) {
-            if (!parse_json_string(&c, msg, sizeof(msg), true)) return false;
+            if (!parse_json_string(&c, msg, sizeof(msg), JSON_STRING_DISPLAY)) return false;
             has_msg = true;
         } else if (strcmp(key, "lanes") == 0) {
             lanes.p = c.p;
@@ -571,16 +575,16 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
                 value < PK_ECG_CLOCK_PERIOD_MS && value == floor(value);
             if (has_ecg_ms) ecg_ms = (uint32_t)value;
         } else if (strcmp(key, "id") == 0) {
-            if (!parse_json_string(&c, id, sizeof(id), true)) return false;
+            if (!parse_json_string(&c, id, sizeof(id), JSON_STRING_DISPLAY)) return false;
             has_id = true;
         } else if (strcmp(key, "rule") == 0) {
-            if (!parse_json_string(&c, rule, sizeof(rule), true)) return false;
+            if (!parse_json_string(&c, rule, sizeof(rule), JSON_STRING_DISPLAY)) return false;
         } else if (strcmp(key, "cmd") == 0) {
-            if (!parse_json_string(&c, cmd, sizeof(cmd), true)) return false;
+            if (!parse_json_string(&c, cmd, sizeof(cmd), JSON_STRING_DISPLAY)) return false;
         } else if (strcmp(key, "timeout_ms") == 0) {
             if (!parse_json_int64(&c, &timeout_ms)) return false;
         } else if (strcmp(key, "reason") == 0) {
-            if (!parse_json_string(&c, reason, sizeof(reason), true)) return false;
+            if (!parse_json_string(&c, reason, sizeof(reason), JSON_STRING_DISPLAY)) return false;
         } else if (strcmp(key, "brightness") == 0) {
             if (!parse_json_int64(&c, &brightness)) return false;
             has_brightness = true;
@@ -590,6 +594,10 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
         } else if (strcmp(key, "hold_ms") == 0) {
             if (!parse_json_int64(&c, &hold_ms)) return false;
             has_hold_ms = true;
+        } else if (strcmp(key, "welcome") == 0) {
+            welcome.p = c.p;
+            if (!skip_json_value(&c, 0)) return false;
+            welcome.end = c.p;
         } else if (strcmp(key, "ts") == 0) {
             if (!parse_json_int64(&c, &ts)) return false;
             has_ts = true;
@@ -671,8 +679,8 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
         out->type = PK_MSG_GATE;
         pk_gate_msg_t *g = &out->data.gate;
         memcpy(g->id, id, sizeof(g->id));
-        memcpy(g->agent, agent[0] ? agent : "Agent", sizeof(g->agent));
-        memcpy(g->rule, rule[0] ? rule : "confirm", sizeof(g->rule));
+        strcpy(g->agent, agent[0] ? agent : "Agent");
+        strcpy(g->rule, rule[0] ? rule : "confirm");
         memcpy(g->cmd, cmd, sizeof(g->cmd));
         if (timeout_ms < 1000) timeout_ms = 1000;
         if (timeout_ms > 300000) timeout_ms = 300000;
@@ -706,6 +714,8 @@ bool pk_protocol_parse_line(const char *line, size_t len, pk_host_msg_t *out)
             cfg->hold_ms = (uint16_t)hold_ms;
             cfg->has_hold_ms = true;
         }
+        cfg->has_welcome = welcome.p &&
+            parse_json_string(&welcome, cfg->welcome, sizeof(cfg->welcome), JSON_STRING_PRINTABLE);
         return true;
     }
 

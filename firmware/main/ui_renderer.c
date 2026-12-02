@@ -81,6 +81,62 @@ static const display_region_t dots_region = {FIELD_X, 120, FIELD_W, 36};
 static const display_region_t status_region = {0, UI_STATUS_Y, UI_SCOPE_W, LCD_HEIGHT - UI_STATUS_Y};
 static const display_region_t gate_hold_region = {12, 126, 296, 34};
 
+enum {
+    WELCOME_DURATION_MS = 1800,
+    WELCOME_SCALE = 2,
+    WELCOME_GAP = 1,
+    WELCOME_CHARS = (LCD_WIDTH - 40 + WELCOME_GAP) / (5 * WELCOME_SCALE + WELCOME_GAP),
+    WELCOME_LINE_WIDTH = WELCOME_CHARS * (5 * WELCOME_SCALE + WELCOME_GAP) - WELCOME_GAP,
+};
+
+static void draw_welcome_line(uint16_t *fb, const char *text, int y)
+{
+    int width = font_measure_text(text, WELCOME_SCALE, WELCOME_GAP);
+    if (width > WELCOME_LINE_WIDTH) width = WELCOME_LINE_WIDTH;
+    font_draw_text_fit(fb, LCD_WIDTH, LCD_HEIGHT, (LCD_WIDTH - width) / 2, y, text,
+                       pk_rgb565(152, 255, 208), WELCOME_SCALE, WELCOME_GAP, width);
+}
+
+static void render_welcome(uint16_t *fb, const char *text)
+{
+    fill_rect(fb, 0, 0, LCD_WIDTH, LCD_HEIGHT, 0);
+    for (int y = 3; y < LCD_HEIGHT; y += 4) {
+        fill_rect(fb, 0, y, LCD_WIDTH, 1, pk_rgb565(0, 8, 8));
+    }
+
+    const uint16_t corner = pk_rgb565(16, 52, 51);
+    for (int side = 0; side < 2; side++) {
+        int x = side ? LCD_WIDTH - 13 : 12;
+        int arm_x = side ? x - 10 : x;
+        fill_rect(fb, arm_x, 12, 11, 1, corner);
+        fill_rect(fb, arm_x, LCD_HEIGHT - 13, 11, 1, corner);
+        fill_rect(fb, x, 12, 1, 8, corner);
+        fill_rect(fb, x, LCD_HEIGHT - 20, 1, 8, corner);
+    }
+    const char *label = "PULSEKEY // BOOT";
+    font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, (LCD_WIDTH - font_measure_text(label, 1, 1)) / 2,
+                   25, label, pk_rgb565(93, 160, 149), 1, 1);
+
+    text += strspn(text, " ");
+    const int center_y = (LCD_HEIGHT - 7 * WELCOME_SCALE) / 2;
+    if (strlen(text) <= WELCOME_CHARS) {
+        draw_welcome_line(fb, text, center_y);
+        return;
+    }
+
+    size_t split = WELCOME_CHARS;
+    while (split > 0 && text[split] != ' ') split--;
+    if (split == 0) split = WELCOME_CHARS;
+    const char *second = text + split;
+    second += strspn(second, " ");
+    while (split > 0 && text[split - 1] == ' ') split--;
+    char first[WELCOME_CHARS + 1];
+    memcpy(first, text, split);
+    first[split] = '\0';
+    draw_welcome_line(fb, first, *second ? center_y - 10 : center_y);
+    if (*second) draw_welcome_line(fb, second, center_y + 10);
+}
+
 static const char *status_summary(const char *msg)
 {
     for (size_t i = 0; i < sizeof(status_styles) / sizeof(status_styles[0]); i++) {
@@ -358,9 +414,23 @@ size_t ui_renderer_render(ui_renderer_t *ui,
     if (!ui || !fb || !view || !dirty) return 0;
     const display_region_t full = {0, 0, LCD_WIDTH, LCD_HEIGHT};
     if (view->gate_active) {
+        ui->welcome_state = UI_WELCOME_DONE;
         return render_gate(ui, fb, view, now_ms, dirty);
     }
     ui->gate_shown = false;
+
+    if (ui->welcome_state != UI_WELCOME_DONE && view->boot_welcome[0]) {
+        ui->rgb_color = view->color;
+        if (ui->welcome_state == UI_WELCOME_PENDING) {
+            ui->welcome_state = UI_WELCOME_SHOWING;
+            ui->welcome_started_ms = now_ms;
+            render_welcome(fb, view->boot_welcome);
+            dirty[0] = full;
+            return 1;
+        }
+        if (now_ms - ui->welcome_started_ms < WELCOME_DURATION_MS) return 0;
+    }
+    ui->welcome_state = UI_WELCOME_DONE;
 
     if (ui->redraw_all) {
         uint16_t border = pk_rgb565(14, 37, 45);

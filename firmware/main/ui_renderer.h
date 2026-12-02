@@ -28,6 +28,8 @@ typedef struct {
     uint32_t ecg_ms;
     uint32_t ecg_received_ms;
 
+    char boot_welcome[PK_MAX_WELCOME_LEN + 1];
+
     // Gate overlay state
     bool gate_active;
     char gate_id[PK_MAX_GATE_ID_LEN + 1];
@@ -47,6 +49,12 @@ typedef struct {
     pk_rgb8_t rgb_color;
     float rgb_flash;
     bool redraw_all;
+    enum {
+        UI_WELCOME_PENDING,
+        UI_WELCOME_SHOWING,
+        UI_WELCOME_DONE,
+    } welcome_state;
+    uint32_t welcome_started_ms;
     bool gate_shown;
     bool last_gate_pulse;
     uint32_t last_gate_seconds;

@@ -20,6 +20,7 @@ extern "C" {
 #define PK_MAX_RULE_LEN         32
 #define PK_MAX_CMD_LEN          128
 #define PK_MAX_REASON_LEN       32
+#define PK_MAX_WELCOME_LEN      48
 
 typedef enum {
     PK_STATE_IDLE = 0,
@@ -110,6 +111,8 @@ typedef struct {
     bool has_brightness;
     bool has_rgb;
     bool has_hold_ms;
+    char welcome[PK_MAX_WELCOME_LEN + 1];
+    bool has_welcome;
 } pk_cfg_msg_t;
 
 typedef struct {
