@@ -52,7 +52,7 @@ static void apply_standby_defaults(ui_view_state_t *v)
     v->amp = 0.65f;
     v->color = (pk_rgb8_t){0x38, 0xBD, 0xF8}; // Ice blue
     memset(v->dots, 0, sizeof(v->dots));
-    snprintf(v->msg, sizeof(v->msg), "STANDBY - 62 BPM");
+    snprintf(v->msg, sizeof(v->msg), "STANDBY");
     v->online = false;
     v->lane_count = 0;
     v->phase_count = 0;

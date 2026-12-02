@@ -84,7 +84,6 @@ void ecg_engine_composite(const ecg_engine_t *eng,
                           uint16_t *dst,
                           int head_x,
                           int head_y,
-                          pk_rgb8_t color,
                           bool show_grid);
 
 #ifdef __cplusplus

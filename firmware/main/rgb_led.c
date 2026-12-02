@@ -83,10 +83,9 @@ void rgb_led_update(bool enabled,
         g = 10.0f * pulse;
         b = 18.0f * pulse;
     } else if (state == PK_STATE_WAITING) {
-        // Warm amber breathing (~0.85 Hz)
-        float breath = 0.5f + 0.5f * sinf((float)now_ms * 0.0053f);
-        float level = 0.06f + 0.42f * (breath * breath) + 0.18f * r_flash;
-        if (level > 0.70f) level = 0.70f;
+        // One soft amber breath every 2.8 seconds.
+        float phase = (float)(now_ms % 2800U) / 2800.0f;
+        float level = 0.015f + 0.105f * (0.5f - 0.5f * cosf(phase * 6.2831853f));
         r = 245.0f * level;
         g = 158.0f * level;
         b = 11.0f * level;
@@ -103,8 +102,8 @@ void rgb_led_update(bool enabled,
         g = (float)primary_color.g * 0.07f;
         b = (float)primary_color.b * 0.07f;
     } else {
-        // Idle / Running: subtle ambient glow + crisp R-wave peak flash following primary color
-        float level = 0.06f + 0.58f * r_flash;
+        // Idle holds a faint steady light. Running follows the R-wave peak.
+        float level = state == PK_STATE_RUNNING ? 0.06f + 0.58f * r_flash : 0.025f;
         r = (float)primary_color.r * level;
         g = (float)primary_color.g * level;
         b = (float)primary_color.b * level;

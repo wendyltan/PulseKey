@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { PHOSPHOR_NEON = 192, PHOSPHOR_HALO = 90 };
+
 static float fast_gauss(float x, float mu, float sigma)
 {
     float d = (x - mu) / sigma;
@@ -60,25 +62,22 @@ float ecg_sample_pqrst(float phase, float amp, pk_agent_state_t state)
 
 static void build_lut(ecg_engine_t *eng, pk_rgb8_t color)
 {
-    const uint8_t bg_r = 5, bg_g = 9, bg_b = 13;
-    eng->grid_bg = pk_rgb565(bg_r, bg_g, bg_b);
-    eng->grid_minor = pk_rgb565(11, 24, 34);
-    eng->grid_major = pk_rgb565(18, 40, 54);
+    eng->grid_bg = pk_rgb565(0, 0, 0);
+    eng->grid_minor = pk_rgb565(6, 12, 16);
+    eng->grid_major = pk_rgb565(12, 22, 28);
 
     for (int i = 0; i < 256; i++) {
-        float t;
         uint8_t r, g, b;
-        if (i <= 185) {
-            // Non-linear phosphor persistence ramp from dark bg to primary color
-            float norm = (float)i / 185.0f;
-            t = powf(norm, 1.35f);
-            r = (uint8_t)(bg_r + (color.r - bg_r) * t);
-            g = (uint8_t)(bg_g + (color.g - bg_g) * t);
-            b = (uint8_t)(bg_b + (color.b - bg_b) * t);
+        if (i <= PHOSPHOR_NEON) {
+            float level = (float)i / PHOSPHOR_NEON;
+            float t = level * (0.5f + 0.5f * level);
+            r = (uint8_t)(color.r * t);
+            g = (uint8_t)(color.g * t);
+            b = (uint8_t)(color.b * t);
         } else {
-            // Hot phosphor bloom toward pure white core
-            float norm = (float)(i - 185) / 70.0f;
-            t = norm * norm;
+            // The fresh core stays white-hot while the edges retain the lane hue.
+            float remaining = (float)(255 - i) / (255 - PHOSPHOR_NEON);
+            float t = 1.0f - remaining * remaining;
             r = (uint8_t)(color.r + (255 - color.r) * t);
             g = (uint8_t)(color.g + (255 - color.g) * t);
             b = (uint8_t)(color.b + (255 - color.b) * t);
@@ -135,10 +134,10 @@ static void draw_trace_segment(ecg_engine_t *eng, int x0, int y0, int x1, int y1
         // Wrap horizontally on scope
         x = ((x % ECG_SCOPE_W) + ECG_SCOPE_W) % ECG_SCOPE_W;
         plot_glow(eng, x, y, 255);
-        plot_glow(eng, x, y - 1, 175);
-        plot_glow(eng, x, y + 1, 175);
-        plot_glow(eng, x, y - 2, 82);
-        plot_glow(eng, x, y + 2, 82);
+        plot_glow(eng, x, y - 1, PHOSPHOR_NEON);
+        plot_glow(eng, x, y + 1, PHOSPHOR_NEON);
+        plot_glow(eng, x, y - 2, PHOSPHOR_HALO);
+        plot_glow(eng, x, y + 2, PHOSPHOR_HALO);
     }
 }
 
@@ -247,7 +246,6 @@ void ecg_engine_composite(const ecg_engine_t *eng,
                           uint16_t *dst,
                           int head_x,
                           int head_y,
-                          pk_rgb8_t color,
                           bool show_grid)
 {
     if (!eng || !dst) return;
@@ -281,21 +279,18 @@ void ecg_engine_composite(const ecg_engine_t *eng,
         }
     }
 
-    // Render bright leading phosphor cursor dot + soft colored aura
-    uint16_t corona = pk_rgb565(color.r, color.g, color.b);
-    uint16_t hot_core = pk_rgb565(255, 255, 255);
-    for (int dy = -2; dy <= 2; dy++) {
+    // Keep the pinpoint white and preserve brighter trace pixels through the halo.
+    for (int dy = -3; dy <= 3; dy++) {
         int py = head_y + dy;
         if (py < 0 || py >= eng->height) continue;
-        for (int dx = -2; dx <= 2; dx++) {
+        for (int dx = -3; dx <= 3; dx++) {
             int px = head_x + dx;
             if (px < 0 || px >= ECG_SCOPE_W) continue;
             int d2 = dx * dx + dy * dy;
-            if (d2 <= 1) {
-                dst[py * ECG_SCOPE_W + px] = hot_core;
-            } else if (d2 <= 4) {
-                dst[py * ECG_SCOPE_W + px] = pk_blend_rgb565(corona, hot_core, 128);
-            }
+            if (d2 > 9) continue;
+            int idx = py * ECG_SCOPE_W + px;
+            uint8_t level = d2 == 0 ? 255 : d2 <= 4 ? PHOSPHOR_NEON : PHOSPHOR_HALO;
+            if (level > eng->trail[idx]) dst[idx] = lut[level];
         }
     }
 }
