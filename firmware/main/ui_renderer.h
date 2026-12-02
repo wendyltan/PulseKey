@@ -51,6 +51,7 @@ typedef struct {
     char last_agent[PK_MAX_AGENT_LEN + 1];
     uint8_t last_dots[PK_MAX_DOTS];
     char last_msg[PK_MAX_MSG_LEN + 1];
+    uint16_t last_bpm;
     pk_agent_state_t last_state;
     bool last_online;
 } ui_renderer_t;
