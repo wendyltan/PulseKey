@@ -1,3 +1,4 @@
+import AppKit
 import PulseKeyCore
 import SwiftUI
 
@@ -13,15 +14,19 @@ struct PulseKeyPopoverView: View {
     let store: PulseKeyStore
     @State private var selectedTab: PulseKeyTab = .agents
     @State private var showProcessPicker = false
+    @State private var isWindowVisible = false
 
     var body: some View {
         VStack(spacing: 10) {
-            HardwareHeaderBar(store: store)
+            HardwareHeaderBar(store: store, isVisible: isWindowVisible)
 
             ECGStripView(
                 pulse: store.latestPulse,
+                laneAgentIDs: store.laneAgentIDs,
                 activeGate: store.activeGate,
-                onFocusJump: { store.triggerFocusJump() },
+                isVisible: isWindowVisible,
+                isHardwareOnline: store.connectionStatus == .connected || store.connectionStatus == .gatePending,
+                onFocusJump: { store.triggerFocusJump(agentID: $0) },
                 onGateLocalDecision: { store.resolveActiveGateLocally($0) }
             )
 
@@ -48,15 +53,74 @@ struct PulseKeyPopoverView: View {
         .padding(12)
         .frame(width: 340)
         .background(.ultraThinMaterial)
+        .background(PopoverWindowVisibility(isVisible: $isWindowVisible))
+        .onChange(of: isWindowVisible && showProcessPicker) { _, isVisible in
+            store.setProcessPickerVisible(isVisible)
+        }
+        .onDisappear {
+            store.setProcessPickerVisible(false)
+        }
+    }
+}
+
+// MenuBarExtra can keep its SwiftUI content mounted after hiding the window.
+private struct PopoverWindowVisibility: NSViewRepresentable {
+    @Binding var isVisible: Bool
+
+    func makeNSView(context: Context) -> WindowObserver {
+        WindowObserver()
+    }
+
+    func updateNSView(_ view: WindowObserver, context: Context) {
+        view.onChange = { visible in
+            if isVisible != visible {
+                isVisible = visible
+            }
+        }
+        view.updateVisibility()
+    }
+
+    final class WindowObserver: NSView {
+        var onChange: ((Bool) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            if let window {
+                center.addObserver(
+                    self,
+                    selector: #selector(windowOcclusionChanged(_:)),
+                    name: NSWindow.didChangeOcclusionStateNotification,
+                    object: window
+                )
+            }
+            updateVisibility()
+        }
+
+        @objc private func windowOcclusionChanged(_ notification: Notification) {
+            updateVisibility()
+        }
+
+        func updateVisibility() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                onChange?(window?.isVisible == true && window?.occlusionState.contains(.visible) == true)
+            }
+        }
     }
 }
 
 private struct HardwareHeaderBar: View {
     let store: PulseKeyStore
+    let isVisible: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            PulseDot(color: statusColor, isAnimating: store.connectionStatus == .connected || store.connectionStatus == .gatePending)
+            PulseDot(
+                color: statusColor,
+                isAnimating: isVisible && (store.connectionStatus == .connected || store.connectionStatus == .gatePending)
+            )
 
             Text("PulseKey")
                 .font(.system(size: 13, weight: .semibold))
@@ -123,11 +187,13 @@ private struct PulseDot: View {
                 .frame(width: 8, height: 8)
         }
         .frame(width: 14, height: 14)
-        .onAppear {
+        .onChange(of: isAnimating, initial: true) { _, isAnimating in
             if isAnimating {
                 withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
                     expanded = true
                 }
+            } else {
+                expanded = false
             }
         }
     }
@@ -543,6 +609,13 @@ private struct HardwareTabView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                Button("测试双轨心电") {
+                    store.triggerDualLaneTest()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("预览 HYD + SOL，持续 8 秒")
 
                 Button("测试高危闸门") {
                     store.triggerGateSelfTest()

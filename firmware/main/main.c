@@ -54,6 +54,9 @@ static void apply_standby_defaults(ui_view_state_t *v)
     memset(v->dots, 0, sizeof(v->dots));
     snprintf(v->msg, sizeof(v->msg), "STANDBY - 62 BPM");
     v->online = false;
+    v->lane_count = 0;
+    v->phase_count = 0;
+    v->has_ecg_ms = false;
 }
 
 static void send_hello(void)
@@ -106,6 +109,13 @@ static void handle_host_line(const char *line, size_t len, void *ctx)
         if (p->has_color) s_app.view.color = p->color;
         if (p->has_dots) memcpy(s_app.view.dots, p->dots, sizeof(s_app.view.dots));
         if (p->has_msg) memcpy(s_app.view.msg, p->msg, sizeof(s_app.view.msg));
+        s_app.view.lane_count = p->lane_count;
+        memcpy(s_app.view.lanes, p->lanes, sizeof(p->lanes));
+        s_app.view.phase_count = p->phase_count;
+        memcpy(s_app.view.phase, p->phase, sizeof(p->phase));
+        s_app.view.has_ecg_ms = p->has_ecg_ms;
+        s_app.view.ecg_ms = p->ecg_ms;
+        s_app.view.ecg_received_ms = now;
         s_app.view.online = true;
         break;
     }
@@ -196,11 +206,8 @@ static void comms_task(void *arg)
 static void render_task(void *arg)
 {
     (void)arg;
-    // Allocate ui_renderer_t (~33.9KB trail buffer) in internal SRAM heap, never on FreeRTOS task stack
+    // All lanes share one scope-sized trail in internal SRAM.
     ui_renderer_t *ui = (ui_renderer_t *)heap_caps_calloc(1, sizeof(ui_renderer_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!ui) {
-        ui = (ui_renderer_t *)calloc(1, sizeof(ui_renderer_t));
-    }
     if (!ui) {
         ESP_LOGE(TAG, "Failed to allocate ui_renderer_t");
         vTaskDelete(NULL);
@@ -303,7 +310,7 @@ static void render_task(void *arg)
         display_present_rows(y0, y1);
 
         rgb_led_update(rgb_en, view_copy.gate_active, view_copy.state,
-                       view_copy.color, ui->ecg.r_flash, now_ms);
+                       ui->rgb_color, ui->rgb_flash, now_ms);
 
         frames_in_window++;
         if (now_ms - fps_window_start_ms >= 1000) {

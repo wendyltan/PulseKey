@@ -10,9 +10,10 @@ extern "C" {
 
 #define ECG_SCOPE_W     320
 #define ECG_SCOPE_H     104
-#define ECG_BASELINE_Y  68
 
 typedef struct {
+    uint8_t *trail;
+    int height;
     float phase;            // 0..1 cardiac cycle phase
     float sweep_x;          // 0..320 horizontal beam cursor
     int prev_px;
@@ -26,7 +27,6 @@ typedef struct {
     uint16_t grid_bg;
     uint16_t grid_minor;
     uint16_t grid_major;
-    uint8_t trail[ECG_SCOPE_W * ECG_SCOPE_H];
 } ecg_engine_t;
 
 /**
@@ -54,7 +54,7 @@ float ecg_sample_pqrst(float phase, float amp, pk_agent_state_t state);
 /**
  * @brief Initialize ECG phosphor engine with default 62 BPM ice-blue standby palette.
  */
-void ecg_engine_init(ecg_engine_t *eng);
+void ecg_engine_init(ecg_engine_t *eng, uint8_t *trail, int height);
 
 /**
  * @brief Rebuild 256-entry phosphor color LUT if primary color changed.
@@ -70,18 +70,22 @@ void ecg_engine_step(ecg_engine_t *eng,
                      float target_amp,
                      pk_agent_state_t state,
                      pk_rgb8_t color,
+                     bool synchronized,
+                     uint32_t clock_ms,
+                     uint16_t phase_offset,
                      int *out_head_x,
                      int *out_head_y);
 
 /**
- * @brief Composite 320x104 phosphor trail + oscilloscope grid + glowing beam head
+ * @brief Composite a 320px-wide phosphor lane, grid, and glowing beam head
  * into `dst` (stride = 320 pixels, native RGB565).
  */
 void ecg_engine_composite(const ecg_engine_t *eng,
                           uint16_t *dst,
                           int head_x,
                           int head_y,
-                          pk_rgb8_t color);
+                          pk_rgb8_t color,
+                          bool show_grid);
 
 #ifdef __cplusplus
 }

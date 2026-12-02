@@ -208,9 +208,64 @@ void ui_renderer_init(ui_renderer_t *ui)
 {
     if (!ui) return;
     memset(ui, 0, sizeof(*ui));
-    ecg_engine_init(&ui->ecg);
     ui->top_dirty = true;
     ui->bot_dirty = true;
+}
+
+static void render_scope(ui_renderer_t *ui, uint16_t *fb, const ui_view_state_t *view,
+                         float dt_sec, uint32_t now_ms)
+{
+    unsigned count = view->lane_count;
+    if (count > PK_MAX_LANES) count = PK_MAX_LANES;
+    unsigned tracks = count ? count : 1;
+    int height = ECG_SCOPE_H / (int)tracks;
+    int spacing = tracks == 3 ? 1 : 0;
+    int32_t elapsed_ms = (int32_t)(now_ms - view->ecg_received_ms);
+    uint32_t clock_ms = (view->ecg_ms + (elapsed_ms > 0 ? (uint32_t)elapsed_ms : 0)) % PK_ECG_CLOCK_PERIOD_MS;
+    bool reset_tracks = ui->active_tracks != tracks || ui->used_host_clock != view->has_ecg_ms;
+    ui->active_tracks = (uint8_t)tracks;
+    ui->used_host_clock = view->has_ecg_ms;
+    ui->rgb_color = view->color;
+    ui->rgb_flash = -1.0f;
+    const pk_pulse_lane_t legacy = {
+        .bpm = view->bpm, .amp = view->amp, .state = view->state, .color = view->color
+    };
+    for (unsigned i = 0; i < tracks; i++) {
+        const pk_pulse_lane_t *lane = count ? &view->lanes[i] : &legacy;
+        int offset = (int)i * (height + spacing);
+        ecg_engine_t *engine = &ui->ecg[i];
+        if (reset_tracks || strcmp(ui->lane_tags[i], lane->tag) != 0) {
+            ecg_engine_init(engine, &ui->phosphor[offset * ECG_SCOPE_W], height);
+            engine->phase = (float)i / 3.0f;
+            memcpy(ui->lane_tags[i], lane->tag, sizeof(lane->tag));
+        }
+        int head_x, head_y;
+        uint16_t phase_offset = view->phase_count == tracks ? view->phase[i] : (uint16_t)(i * 20000U);
+        ecg_engine_step(engine, dt_sec, lane->bpm, lane->amp, lane->state, lane->color,
+                        view->has_ecg_ms, clock_ms, phase_offset, &head_x, &head_y);
+        ecg_engine_composite(engine, &fb[(UI_SCOPE_Y + offset) * LCD_WIDTH],
+                             head_x, head_y, lane->color, tracks < 3);
+        if (tracks > 1) {
+            uint16_t color = pk_rgb565(lane->color.r, lane->color.g, lane->color.b);
+            int y = UI_SCOPE_Y + offset + 2;
+            int width = font_measure_text(lane->tag, 1, 1);
+            fill_rect(fb, 4, y, width + 8, 11, pk_blend_rgb565(engine->grid_bg, color, 36));
+            fill_rect(fb, 4, y, 2, 11, color);
+            font_draw_text(fb, LCD_WIDTH, LCD_HEIGHT, 9, y + 2, lane->tag, color, 1, 1);
+        }
+        // All flashes share a decay rate, so the strongest pulse is the latest peak.
+        if (engine->r_flash > ui->rgb_flash) {
+            ui->rgb_flash = engine->r_flash;
+            ui->rgb_color = lane->color;
+        }
+    }
+    for (unsigned i = 1; i < tracks; i++) {
+        int y = UI_SCOPE_Y + (int)i * (height + spacing) - spacing;
+        fill_rect(fb, 0, y, LCD_WIDTH, 1, pk_rgb565(5, 9, 13));
+        for (int x = 0; x < LCD_WIDTH; x += 7) {
+            fill_rect(fb, x, y, 3, 1, pk_rgb565(18, 57, 66));
+        }
+    }
 }
 
 void ui_renderer_render(ui_renderer_t *ui,
@@ -222,11 +277,6 @@ void ui_renderer_render(ui_renderer_t *ui,
                         int *out_y1)
 {
     if (!ui || !fb || !view) return;
-
-    // Always advance ECG engine in background so returning from Gate stays smooth
-    int head_x = 0, head_y = 0;
-    ecg_engine_step(&ui->ecg, dt_sec, view->bpm, view->amp, view->state,
-                    view->color, &head_x, &head_y);
 
     if (view->gate_active) {
         render_gate_overlay(fb, view, now_ms);
@@ -271,7 +321,7 @@ void ui_renderer_render(ui_renderer_t *ui,
         ui->top_dirty = false;
     }
 
-    ecg_engine_composite(&ui->ecg, &fb[UI_SCOPE_Y * LCD_WIDTH], head_x, head_y, view->color);
+    render_scope(ui, fb, view, dt_sec, now_ms);
 
     if (ui->bot_dirty) {
         render_bottom_bar(fb, view);

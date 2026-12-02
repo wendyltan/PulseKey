@@ -36,11 +36,21 @@ def main() -> int:
         '{"t":"pong","v":1,"ts":1733100000,"fps":60}',
     ]
     for line in examples:
-        raw = line.encode("utf-8")
+        raw = (line + "\n").encode("utf-8")
         assert len(raw) <= 512, f"Line exceeds 512 bytes: {line}"
         obj = json.loads(line)
         assert obj["v"] == 1
         assert "t" in obj
+
+    protocol_doc = TESTS_DIR.parent.parent / "docs" / "protocol.md"
+    multi = next(line for line in protocol_doc.read_text().splitlines() if line.startswith('{"t":"pulse"') and '"lanes"' in line)
+    assert len((multi + "\n").encode("utf-8")) <= 512
+    packet = json.loads(multi)
+    assert packet["v"] == 1 and packet["ecg_ms"] == 150
+    assert [lane["tag"] for lane in packet["lanes"]] == ["HYD-H", "SOL-H"]
+    for lane in packet["lanes"]:
+        assert lane["tag"].isascii() and len(lane["tag"]) <= 8
+        assert 45 <= lane["bpm"] <= 180 and 0.1 <= lane["amp"] <= 1.0
 
     print("ALL PYTHON PROTOCOL VECTOR CHECKS PASSED")
     return 0

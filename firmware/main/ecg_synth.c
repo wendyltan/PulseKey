@@ -99,10 +99,12 @@ void ecg_engine_set_color(ecg_engine_t *eng, pk_rgb8_t color)
     build_lut(eng, color);
 }
 
-void ecg_engine_init(ecg_engine_t *eng)
+void ecg_engine_init(ecg_engine_t *eng, uint8_t *trail, int height)
 {
-    if (!eng) return;
     memset(eng, 0, sizeof(*eng));
+    eng->trail = trail;
+    eng->height = height;
+    memset(trail, 0, (size_t)ECG_SCOPE_W * height);
     eng->smoothed_bpm = 62.0f;
     eng->smoothed_amp = 0.65f;
     eng->lut_color = (pk_rgb8_t){0, 0, 0};
@@ -110,16 +112,16 @@ void ecg_engine_init(ecg_engine_t *eng)
     build_lut(eng, ice_blue);
 }
 
-static inline void plot_glow(uint8_t *trail, int x, int y, uint8_t val)
+static inline void plot_glow(ecg_engine_t *eng, int x, int y, uint8_t val)
 {
-    if (x < 0 || x >= ECG_SCOPE_W || y < 0 || y >= ECG_SCOPE_H) return;
+    if (x < 0 || x >= ECG_SCOPE_W || y < 0 || y >= eng->height) return;
     int idx = y * ECG_SCOPE_W + x;
-    if (val > trail[idx]) {
-        trail[idx] = val;
+    if (val > eng->trail[idx]) {
+        eng->trail[idx] = val;
     }
 }
 
-static void draw_trace_segment(uint8_t *trail, int x0, int y0, int x1, int y1)
+static void draw_trace_segment(ecg_engine_t *eng, int x0, int y0, int x1, int y1)
 {
     int dx = x1 - x0;
     int dy = y1 - y0;
@@ -132,11 +134,11 @@ static void draw_trace_segment(uint8_t *trail, int x0, int y0, int x1, int y1)
         int y = y0 + (dy * s) / steps;
         // Wrap horizontally on scope
         x = ((x % ECG_SCOPE_W) + ECG_SCOPE_W) % ECG_SCOPE_W;
-        plot_glow(trail, x, y, 255);
-        plot_glow(trail, x, y - 1, 175);
-        plot_glow(trail, x, y + 1, 175);
-        plot_glow(trail, x, y - 2, 82);
-        plot_glow(trail, x, y + 2, 82);
+        plot_glow(eng, x, y, 255);
+        plot_glow(eng, x, y - 1, 175);
+        plot_glow(eng, x, y + 1, 175);
+        plot_glow(eng, x, y - 2, 82);
+        plot_glow(eng, x, y + 2, 82);
     }
 }
 
@@ -146,6 +148,9 @@ void ecg_engine_step(ecg_engine_t *eng,
                      float target_amp,
                      pk_agent_state_t state,
                      pk_rgb8_t color,
+                     bool synchronized,
+                     uint32_t clock_ms,
+                     uint16_t phase_offset,
                      int *out_head_x,
                      int *out_head_y)
 {
@@ -154,14 +159,9 @@ void ecg_engine_step(ecg_engine_t *eng,
 
     ecg_engine_set_color(eng, color);
 
-    // Smooth BPM & amplitude transitions
-    float alpha = 1.0f - expf(-dt_sec * 6.0f);
-    eng->smoothed_bpm += ((float)target_bpm - eng->smoothed_bpm) * alpha;
-    eng->smoothed_amp += (target_amp - eng->smoothed_amp) * alpha;
-
     // 1. Decay existing phosphor trail smoothly (~2.6s persistence)
     // Subtract at least 1 so low values fully reach 0 cleanly.
-    const size_t total_px = ECG_SCOPE_W * ECG_SCOPE_H;
+    const size_t total_px = (size_t)ECG_SCOPE_W * eng->height;
     for (size_t i = 0; i < total_px; i++) {
         uint8_t v = eng->trail[i];
         if (v > 0) {
@@ -171,32 +171,37 @@ void ecg_engine_step(ecg_engine_t *eng,
         }
     }
 
-    // 2. Advance cardiac phase and detect R-wave peak crossing (0.295)
-    float prev_phase = eng->phase;
-    float beats_per_sec = eng->smoothed_bpm / 60.0f;
-    eng->phase += beats_per_sec * dt_sec;
-    bool wrapped = false;
-    if (eng->phase >= 1.0f) {
-        eng->phase -= floorf(eng->phase);
-        wrapped = true;
-    }
-
+    // 2. Use the shared host clock when available. Legacy hosts and standby have a local oscillator.
     const float r_peak_phase = 0.295f;
-    if ((!wrapped && prev_phase < r_peak_phase && eng->phase >= r_peak_phase) ||
-        (wrapped && (prev_phase < r_peak_phase || eng->phase >= r_peak_phase))) {
-        eng->r_flash = (state == PK_STATE_FROZEN) ? 0.25f : 1.0f;
-    } else {
-        eng->r_flash *= expf(-dt_sec * 7.2f);
-        if (eng->r_flash < 0.005f) eng->r_flash = 0.0f;
-    }
-
-    // 3. Advance horizontal oscilloscope sweep beam (96 px/sec -> 3.33s window)
-    float sweep_speed = (state == PK_STATE_FROZEN) ? 45.0f : 96.0f;
+    const float peak_brightness = (state == PK_STATE_FROZEN) ? 0.25f : 1.0f;
+    const unsigned sweep_speed = (state == PK_STATE_FROZEN) ? 45U : 96U;
     int old_x = (int)eng->sweep_x;
-    eng->sweep_x += sweep_speed * dt_sec;
-    if (eng->sweep_x >= (float)ECG_SCOPE_W) {
-        eng->sweep_x -= (float)ECG_SCOPE_W;
+    if (synchronized) {
+        if (eng->smoothed_bpm != target_bpm) eng->has_prev = false;
+        eng->smoothed_bpm = target_bpm;
+        eng->smoothed_amp = target_amp;
+        uint32_t beat_ms = (clock_ms % 60000U * target_bpm + phase_offset) % 60000U;
+        eng->phase = (float)beat_ms / 60000.0f;
+        float since_peak = eng->phase - r_peak_phase;
+        if (since_peak < 0) since_peak += 1.0f;
+        eng->r_flash = peak_brightness * expf(-7.2f * since_peak * 60.0f / target_bpm);
+        eng->sweep_x = (float)((clock_ms * sweep_speed) % (ECG_SCOPE_W * 1000U)) / 1000.0f;
+    } else {
+        float alpha = 1.0f - expf(-dt_sec * 6.0f);
+        eng->smoothed_bpm += ((float)target_bpm - eng->smoothed_bpm) * alpha;
+        eng->smoothed_amp += (target_amp - eng->smoothed_amp) * alpha;
+        float prev_phase = eng->phase;
+        eng->phase += eng->smoothed_bpm / 60.0f * dt_sec;
+        bool wrapped = eng->phase >= 1.0f;
+        if (wrapped) eng->phase -= 1.0f;
+        bool crossed_peak = wrapped ? prev_phase < r_peak_phase || eng->phase >= r_peak_phase
+                                   : prev_phase < r_peak_phase && eng->phase >= r_peak_phase;
+        eng->r_flash = crossed_peak ? peak_brightness : eng->r_flash * expf(-dt_sec * 7.2f);
+        eng->sweep_x += sweep_speed * dt_sec;
+        if (eng->sweep_x >= ECG_SCOPE_W) eng->sweep_x -= ECG_SCOPE_W;
     }
+    if (eng->r_flash < 0.005f) eng->r_flash = 0.0f;
+
     int curr_x = (int)eng->sweep_x;
     if (curr_x < 0) curr_x = 0;
     if (curr_x >= ECG_SCOPE_W) curr_x = ECG_SCOPE_W - 1;
@@ -204,29 +209,30 @@ void ecg_engine_step(ecg_engine_t *eng,
     // 4. Clear a clean 10px blanking gap ahead of the moving beam
     int delta_x = curr_x - old_x;
     if (delta_x < 0) delta_x += ECG_SCOPE_W;
-    if (delta_x == 0) delta_x = 1;
+    if (delta_x > 24) delta_x = 0; // A clock correction must not erase a whole sweep.
     for (int step = 1; step <= delta_x + 10; step++) {
         int gx = (old_x + step) % ECG_SCOPE_W;
-        for (int y = 0; y < ECG_SCOPE_H; y++) {
+        for (int y = 0; y < eng->height; y++) {
             eng->trail[y * ECG_SCOPE_W + gx] = 0;
         }
     }
 
-    // 5. Evaluate P-QRS-T vertical position (baseline at y=68, up to y=10 on full peak)
+    // 5. Scale each trace to its own lane's baseline and clip its phosphor to that lane.
     float sample = ecg_sample_pqrst(eng->phase, eng->smoothed_amp, state);
-    int curr_y = ECG_BASELINE_Y - (int)lroundf(sample * 56.0f);
+    int baseline_y = eng->height * 68 / ECG_SCOPE_H;
+    int curr_y = baseline_y - (int)lroundf(sample * eng->height * 56.0f / ECG_SCOPE_H);
     if (curr_y < 4) curr_y = 4;
-    if (curr_y > ECG_SCOPE_H - 5) curr_y = ECG_SCOPE_H - 5;
+    if (curr_y > eng->height - 5) curr_y = eng->height - 5;
 
     if (eng->has_prev) {
         int unwrapped_x = (curr_x < eng->prev_px) ? (curr_x + ECG_SCOPE_W) : curr_x;
         if (unwrapped_x - eng->prev_px <= 24) {
-            draw_trace_segment(eng->trail, eng->prev_px, eng->prev_py, unwrapped_x, curr_y);
+            draw_trace_segment(eng, eng->prev_px, eng->prev_py, unwrapped_x, curr_y);
         } else {
-            draw_trace_segment(eng->trail, curr_x, curr_y, curr_x, curr_y);
+            draw_trace_segment(eng, curr_x, curr_y, curr_x, curr_y);
         }
     } else {
-        draw_trace_segment(eng->trail, curr_x, curr_y, curr_x, curr_y);
+        draw_trace_segment(eng, curr_x, curr_y, curr_x, curr_y);
         eng->has_prev = true;
     }
 
@@ -241,7 +247,8 @@ void ecg_engine_composite(const ecg_engine_t *eng,
                           uint16_t *dst,
                           int head_x,
                           int head_y,
-                          pk_rgb8_t color)
+                          pk_rgb8_t color,
+                          bool show_grid)
 {
     if (!eng || !dst) return;
 
@@ -250,9 +257,9 @@ void ecg_engine_composite(const ecg_engine_t *eng,
     const uint16_t minor_c = eng->grid_minor;
     const uint16_t major_c = eng->grid_major;
 
-    for (int y = 0; y < ECG_SCOPE_H; y++) {
-        bool y_major = (y % 32 == 0) || (y == ECG_BASELINE_Y);
-        bool y_minor = (y % 8 == 0);
+    for (int y = 0; y < eng->height; y++) {
+        bool y_major = y == eng->height * 68 / ECG_SCOPE_H || (show_grid && y % 32 == 0);
+        bool y_minor = show_grid && y % 8 == 0;
         const uint8_t *row_trail = &eng->trail[y * ECG_SCOPE_W];
         uint16_t *row_dst = &dst[y * ECG_SCOPE_W];
 
@@ -261,8 +268,8 @@ void ecg_engine_composite(const ecg_engine_t *eng,
             if (t >= 20) {
                 row_dst[x] = lut[t];
             } else {
-                bool x_major = (x % 32 == 0);
-                bool x_minor = (x % 8 == 0);
+                bool x_major = show_grid && x % 32 == 0;
+                bool x_minor = show_grid && x % 8 == 0;
                 uint16_t base_px = bg;
                 if (x_major || y_major) {
                     base_px = major_c;
@@ -279,7 +286,7 @@ void ecg_engine_composite(const ecg_engine_t *eng,
     uint16_t hot_core = pk_rgb565(255, 255, 255);
     for (int dy = -2; dy <= 2; dy++) {
         int py = head_y + dy;
-        if (py < 0 || py >= ECG_SCOPE_H) continue;
+        if (py < 0 || py >= eng->height) continue;
         for (int dx = -2; dx <= 2; dx++) {
             int px = head_x + dx;
             if (px < 0 || px >= ECG_SCOPE_W) continue;

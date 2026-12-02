@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 /// OS-level process sampling interface (zero proxy/MITM/client modification).
@@ -6,11 +7,41 @@ public protocol ProcessSampler: Sendable {
     func sampleProcesses() -> [ProcessSample]
 }
 
-/// Combines `NSRunningApplication` metadata with lightweight `ps` CPU/PGID/state sampling.
-public struct MacOSProcessSampler: ProcessSampler {
-    public init() {}
+struct ProcessCPUReading {
+    let startSeconds: UInt64
+    let startMicroseconds: UInt64
+    let totalTicks: UInt64
+    let uptimeNanoseconds: UInt64
+
+    func percent(since previous: Self?, nanosecondsPerTick: Double) -> Double {
+        guard let previous,
+              startSeconds == previous.startSeconds,
+              startMicroseconds == previous.startMicroseconds,
+              totalTicks >= previous.totalTicks,
+              uptimeNanoseconds > previous.uptimeNanoseconds else { return 0 }
+
+        let cpuNanoseconds = Double(totalTicks - previous.totalTicks) * nanosecondsPerTick
+        let elapsedNanoseconds = Double(uptimeNanoseconds - previous.uptimeNanoseconds)
+        return 100 * cpuNanoseconds / elapsedNanoseconds
+    }
+}
+
+/// Combines NSWorkspace app metadata with native BSD process and task counters.
+public final class MacOSProcessSampler: ProcessSampler, @unchecked Sendable {
+    private let lock = NSLock()
+    private let nanosecondsPerTick: Double
+    private var previousReadings: [Int32: ProcessCPUReading] = [:]
+
+    public init() {
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        nanosecondsPerTick = Double(timebase.numer) / Double(timebase.denom)
+    }
 
     public func sampleProcesses() -> [ProcessSample] {
+        lock.lock()
+        defer { lock.unlock() }
+
         var appByPID: [Int32: (name: String, bundleID: String?, path: String?)] = [:]
         for app in NSWorkspace.shared.runningApplications {
             let pid = app.processIdentifier
@@ -19,81 +50,97 @@ public struct MacOSProcessSampler: ProcessSampler {
             appByPID[pid] = (name, app.bundleIdentifier, app.executableURL?.path)
         }
 
-        let psOutput = runPS()
+        let pids = Self.runningPIDs()
+        let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let shortBSDSize = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+        let taskSize = Int32(MemoryLayout<proc_taskinfo>.size)
+        var pathBuffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN)) // PROC_PIDPATHINFO_MAXSIZE
         var samples: [ProcessSample] = []
-        var seenPIDs = Set<Int32>()
+        samples.reserveCapacity(pids.count)
+        var readings: [Int32: ProcessCPUReading] = [:]
+        readings.reserveCapacity(pids.count)
 
-        for rawLine in psOutput.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            // Columns: pid pgid ppid %cpu stat comm...
-            let parts = line.split(maxSplits: 5, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-            guard parts.count >= 6,
-                  let pid = Int32(parts[0]),
-                  let pgid = Int32(parts[1]),
-                  let ppid = Int32(parts[2]) else {
-                continue
+        for pid in pids {
+            var bsd = proc_bsdinfo()
+            let hasFullBSDInfo = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize
+            if !hasFullBSDInfo {
+                // A short record preserves tree and group membership across UIDs without privileged task access.
+                var short = proc_bsdshortinfo()
+                guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &short, shortBSDSize) == shortBSDSize else {
+                    continue
+                }
+                bsd.pbi_pgid = short.pbsi_pgid
+                bsd.pbi_ppid = short.pbsi_ppid
+                bsd.pbi_status = short.pbsi_status
+                bsd.pbi_comm = short.pbsi_comm
             }
-            let cpu = Double(parts[3]) ?? 0.0
-            let stat = String(parts[4])
-            let rawComm = String(parts[5])
-            let baseComm = URL(fileURLWithPath: rawComm).lastPathComponent
-            let appInfo = appByPID[pid]
+            let app = appByPID.removeValue(forKey: pid)
 
-            let isStopped = stat.contains("T")
-            let name = appInfo?.name ?? baseComm
-            samples.append(
-                ProcessSample(
-                    pid: pid,
-                    pgid: pgid,
-                    ppid: ppid,
-                    name: name,
-                    bundleIdentifier: appInfo?.bundleID,
-                    executablePath: appInfo?.path ?? rawComm,
-                    cpuPercent: cpu,
-                    isStopped: isStopped,
-                    isGUIApp: appInfo != nil
+            var task = proc_taskinfo()
+            var cpu = 0.0
+            if hasFullBSDInfo, proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, taskSize) == taskSize {
+                let reading = ProcessCPUReading(
+                    startSeconds: bsd.pbi_start_tvsec,
+                    startMicroseconds: bsd.pbi_start_tvusec,
+                    totalTicks: task.pti_total_user + task.pti_total_system,
+                    uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds
                 )
-            )
-            seenPIDs.insert(pid)
-        }
+                cpu = reading.percent(since: previousReadings[pid], nanosecondsPerTick: nanosecondsPerTick)
+                readings[pid] = reading
+            }
 
-        // Ensure GUI apps absent from ps snapshot (rare race) still appear.
-        for (pid, appInfo) in appByPID where !seenPIDs.contains(pid) {
-            samples.append(
-                ProcessSample(
-                    pid: pid,
-                    pgid: pid,
-                    ppid: 1,
-                    name: appInfo.name,
-                    bundleIdentifier: appInfo.bundleID,
-                    executablePath: appInfo.path,
-                    cpuPercent: 0,
-                    isStopped: false,
-                    isGUIApp: true
-                )
-            )
+            let path = app?.path ?? pathBuffer.withUnsafeMutableBufferPointer { buffer -> String? in
+                guard proc_pidpath(pid, buffer.baseAddress, UInt32(buffer.count)) > 0,
+                      let base = buffer.baseAddress else { return nil }
+                return String(validatingCString: base)
+            }
+            let name = app?.name ?? path.map { ($0 as NSString).lastPathComponent } ?? Self.processName(bsd)
+            samples.append(ProcessSample(
+                pid: pid,
+                pgid: Int32(bitPattern: bsd.pbi_pgid),
+                ppid: Int32(bitPattern: bsd.pbi_ppid),
+                name: name,
+                bundleIdentifier: app?.bundleID,
+                executablePath: path,
+                cpuPercent: cpu,
+                isStopped: bsd.pbi_status == UInt32(SSTOP),
+                isGUIApp: app != nil
+            ))
         }
+        previousReadings = readings
 
+        // Keep a GUI app visible if it raced the PID scan, with no verified group to signal.
+        for (pid, app) in appByPID.sorted(by: { $0.key < $1.key }) {
+            samples.append(ProcessSample(
+                pid: pid, pgid: 0, ppid: 1, name: app.name,
+                bundleIdentifier: app.bundleID, executablePath: app.path, isGUIApp: true
+            ))
+        }
         return samples
     }
 
-    private func runPS() -> String {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axo", "pid=,pgid=,ppid=,%cpu=,stat=,comm="]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return String(data: data, encoding: .utf8) ?? ""
-        } catch {
-            return ""
+    private static func runningPIDs() -> [Int32] {
+        let estimatedCount = proc_listallpids(nil, 0)
+        guard estimatedCount > 0 else { return [] }
+        var pids = [Int32](repeating: 0, count: Int(estimatedCount) + 32)
+        while true {
+            let count = pids.withUnsafeMutableBytes { buffer in
+                proc_listallpids(buffer.baseAddress, Int32(buffer.count))
+            }
+            guard count > 0 else { return [] }
+            if count < pids.count {
+                return pids.prefix(Int(count)).filter { $0 > 0 }.sorted()
+            }
+            pids = [Int32](repeating: 0, count: pids.count * 2)
         }
+    }
+
+    private static func processName(_ bsd: proc_bsdinfo) -> String {
+        func decode<T>(_ field: T) -> String {
+            withUnsafeBytes(of: field) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        }
+        let name = decode(bsd.pbi_name)
+        return name.isEmpty ? decode(bsd.pbi_comm) : name
     }
 }
 
@@ -119,27 +166,35 @@ public final class ProcessRadar: @unchecked Sendable {
         exclusionPolicy: ExclusionPolicy,
         now: Date = Date()
     ) -> [AgentLiveStatus] {
+        guard enrolledAgents.contains(where: \.isEnabled) else { return [] }
         var statuses: [AgentLiveStatus] = []
 
         lock.lock()
         defer { lock.unlock() }
 
+        let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
+
         for agent in enrolledAgents where agent.isEnabled {
-            let matched = samples.filter { sample in
+            let roots = samples.filter { sample in
                 agent.matches(sample) && !exclusionPolicy.isProtected(sample)
             }
-            let pids = matched.map(\.pid)
-            let pgids = Array(Set(matched.map(\.pgid))).sorted()
-            let totalCPU = matched.reduce(0.0) { $0 + $1.cpuPercent }
-            let anyStopped = !matched.isEmpty && matched.allSatisfy(\.isStopped)
+            let tree = Self.collectProcessTree(
+                roots: roots,
+                childrenByPPID: childrenByPPID,
+                exclusionPolicy: exclusionPolicy
+            )
+            let pids = roots.map(\.pid)
+            let pgids = Array(Set(roots.map(\.pgid))).sorted()
+            let totalCPU = tree.reduce(0.0) { $0 + $1.cpuPercent }
+            let allStopped = !roots.isEmpty && roots.allSatisfy(\.isStopped)
 
             let state: AgentState
             let detail: String
 
-            if isSystemFrozen || anyStopped {
+            if isSystemFrozen || allStopped {
                 state = .frozen
-                detail = matched.isEmpty ? "FROZEN" : "FROZEN (\(matched.count)p)"
-            } else if matched.isEmpty {
+                detail = roots.isEmpty ? "FROZEN" : "FROZEN (\(roots.count)p)"
+            } else if roots.isEmpty {
                 state = .idle
                 detail = "NOT RUNNING"
             } else if totalCPU >= activeCPUThreshold {
@@ -172,7 +227,6 @@ public final class ProcessRadar: @unchecked Sendable {
         return statuses
     }
 
-    /// Computes a protocol-compliant `PulseMessage` representing dominant agent and parallel dots.
     public func buildPulseMessage(
         statuses: [AgentLiveStatus],
         isSystemFrozen: Bool,
@@ -181,90 +235,92 @@ public final class ProcessRadar: @unchecked Sendable {
         testPeakUntil: Date? = nil,
         now: Date = Date()
     ) -> PulseMessage {
-        if let testPeakUntil, now < testPeakUntil {
-            return PulseMessage(
-                agent: "SelfTest",
-                state: .running,
-                bpm: 165,
-                amp: 1.0,
-                color: "#10B981",
-                dots: [2, 2, 2, 0, 0, 0],
-                msg: "TEST PEAK TELEMETRY"
-            )
-        }
+        buildTelemetry(statuses: statuses, isSystemFrozen: isSystemFrozen, hasActiveGate: hasActiveGate,
+                       activeGateRule: activeGateRule, testPeak: testPeakUntil.map { now < $0 } ?? false).pulse
+    }
 
+    func buildTelemetry(
+        statuses: [AgentLiveStatus],
+        isSystemFrozen: Bool,
+        hasActiveGate: Bool,
+        activeGateRule: String? = nil,
+        testPeak: Bool = false,
+        testDual: Bool = false,
+        t3Threads: [T3ActiveThread] = []
+    ) -> RadarTelemetry {
+        let dots = padDots(statuses.map(\.state.dotCode))
+        let dominant = dominantAgent(in: statuses)
         if isSystemFrozen {
-            let label = dominantAgent(in: statuses)?.agent.displayName ?? "PulseKey"
-            return PulseMessage(
-                agent: label,
-                state: .frozen,
-                bpm: 45,
-                amp: 0.2,
-                color: AgentState.frozen.defaultColorHex,
-                dots: Array(repeating: 0, count: 6),
-                msg: "USB UNPLUGGED - FROZEN"
-            )
+            return RadarTelemetry(PulseMessage(
+                agent: dominant?.agent.displayName ?? "PulseKey", state: .frozen, bpm: 45, amp: 0.2,
+                color: AgentState.frozen.defaultColorHex, dots: padDots([]), msg: "USB UNPLUGGED - FROZEN"
+            ))
         }
-
         if hasActiveGate {
-            let label = dominantAgent(in: statuses)?.agent.displayName ?? "Gate"
-            return PulseMessage(
-                agent: label,
-                state: .error,
-                bpm: 168,
-                amp: 1.0,
-                color: "#EF4444",
-                dots: padDots(statuses.map(\.state.dotCode)),
-                msg: "GATE: \(activeGateRule ?? "CONFIRM")"
-            )
+            return RadarTelemetry(PulseMessage(
+                agent: dominant?.agent.displayName ?? "Gate", state: .error, bpm: 168, amp: 1, color: "#EF4444",
+                dots: dots, msg: "GATE: \(activeGateRule ?? "CONFIRM")"
+            ))
+        }
+        if testDual {
+            let lanes = [
+                PulseLane(tag: "HYD-H", color: "#00E5FF", bpm: 118, amp: 0.88, state: .running),
+                PulseLane(tag: "SOL-H", color: "#10B981", bpm: 106, amp: 0.76, state: .running)
+            ]
+            return RadarTelemetry(PulseMessage(
+                agent: "SelfTest", state: .running, bpm: lanes[0].bpm, amp: lanes[0].amp, color: lanes[0].color,
+                dots: padDots([2, 2]), msg: "TEST: HYD-H + SOL-H", lanes: lanes
+            ))
+        }
+        if testPeak {
+            return RadarTelemetry(PulseMessage(
+                agent: "SelfTest", state: .running, bpm: 165, amp: 1, color: "#10B981",
+                dots: padDots([2, 2, 2]), msg: "TEST PEAK TELEMETRY"
+            ))
+        }
+        guard let dominant else {
+            return RadarTelemetry(PulseMessage(
+                agent: "PulseKey", state: .idle, bpm: 55, amp: 0.35,
+                color: AgentState.idle.defaultColorHex, dots: dots, msg: "OPT-IN: 0 ENROLLED"
+            ))
         }
 
-        guard let dominant = dominantAgent(in: statuses) else {
-            return PulseMessage(
-                agent: "PulseKey",
-                state: .idle,
-                bpm: 55,
-                amp: 0.35,
-                color: AgentState.idle.defaultColorHex,
-                dots: Array(repeating: 0, count: 6),
-                msg: "OPT-IN: 0 ENROLLED"
-            )
+        let t3Owner = statuses.first { $0.agent.isT3Code && $0.primaryPID != nil && $0.state != .frozen }
+        var candidates: [LaneCandidate] = []
+        for status in statuses {
+            if status.id == t3Owner?.id, !t3Threads.isEmpty {
+                for (index, thread) in t3Threads.prefix(PulseKeyProtocol.maxLanes).enumerated() {
+                    candidates.append(LaneCandidate(status: status, thread: thread,
+                                                    cpu: status.totalCPUPercent / Double(t3Threads.count),
+                                                    bpmOffset: index * -7))
+                }
+            } else if status.primaryPID != nil && status.state.focusPriority >= AgentState.running.focusPriority {
+                candidates.append(LaneCandidate(status: status))
+            }
         }
+        if candidates.isEmpty { candidates.append(LaneCandidate(status: dominant)) }
 
-        let cpuBoost = Int(min(max(dominant.totalCPUPercent * 0.65, 0), 55))
-        let bpm = min(max(dominant.state.defaultBPM + cpuBoost, 45), 180)
-        let amp: Double
-        switch dominant.state {
-        case .running:
-            amp = min(max(0.60 + dominant.totalCPUPercent / 160.0, 0.55), 1.0)
-        case .waiting:
-            amp = 0.72
-        case .error:
-            amp = 0.95
-        case .idle:
-            amp = 0.38
-        case .frozen:
-            amp = 0.2
+        // Limit by focus priority, then restore enrollment/thread order so the traces stay in place.
+        let ranked = candidates.indices.sorted {
+            let lhs = candidates[$0], rhs = candidates[$1]
+            if lhs.state != rhs.state { return lhs.state.focusPriority > rhs.state.focusPriority }
+            if lhs.cpu != rhs.cpu { return lhs.cpu > rhs.cpu }
+            if lhs.status.lastActivityAt != rhs.status.lastActivityAt {
+                return lhs.status.lastActivityAt > rhs.status.lastActivityAt
+            }
+            return $0 < $1
         }
-
-        let msgPrefix: String
-        switch dominant.state {
-        case .running: msgPrefix = "RUN"
-        case .waiting: msgPrefix = "WAIT"
-        case .error: msgPrefix = "ERR"
-        case .idle: msgPrefix = "IDLE"
-        case .frozen: msgPrefix = "FRZ"
-        }
-
-        return PulseMessage(
-            agent: dominant.agent.displayName,
-            state: dominant.state,
-            bpm: bpm,
-            amp: amp,
-            color: dominant.state.defaultColorHex,
-            dots: padDots(statuses.map(\.state.dotCode)),
-            msg: "\(msgPrefix): \(dominant.agent.processName)"
-        )
+        let selected = ranked.prefix(PulseKeyProtocol.maxLanes).sorted()
+        let visible = selected.map { candidates[$0] }
+        let dominantIndex = selected.firstIndex(of: ranked[0]) ?? 0
+        let colors = LaneCandidate.colors(for: visible)
+        let lanes = zip(visible, colors).map { $0.lane(color: $1) }
+        let lead = lanes[dominantIndex]
+        let owner = visible[dominantIndex]
+        return RadarTelemetry(PulseMessage(
+            agent: owner.status.agent.displayName, state: lead.state, bpm: lead.bpm, amp: lead.amp,
+            color: lead.color, dots: dots, msg: owner.message, lanes: lanes
+        ), laneAgentIDs: visible.map { $0.status.id })
     }
 
     public func dominantAgent(in statuses: [AgentLiveStatus]) -> AgentLiveStatus? {
@@ -285,5 +341,176 @@ public final class ProcessRadar: @unchecked Sendable {
             result.append(0)
         }
         return result
+    }
+
+    /// Collects all non-protected descendant processes reachable from `roots` via `ppid -> pid`.
+    /// Roots remain first in order so `primaryPID` stays anchored on the main app/process.
+    public static func collectProcessTree(
+        roots: [ProcessSample],
+        allSamples: [ProcessSample],
+        exclusionPolicy: ExclusionPolicy = ExclusionPolicy()
+    ) -> [ProcessSample] {
+        let childrenByPPID = Dictionary(grouping: allSamples, by: \.ppid)
+        return collectProcessTree(
+            roots: roots,
+            childrenByPPID: childrenByPPID,
+            exclusionPolicy: exclusionPolicy
+        )
+    }
+
+    static func collectProcessTree(
+        roots: [ProcessSample],
+        childrenByPPID: [Int32: [ProcessSample]],
+        exclusionPolicy: ExclusionPolicy
+    ) -> [ProcessSample] {
+        var result: [ProcessSample] = []
+        var visited = Set<Int32>()
+        var queue: [Int32] = []
+
+        for root in roots {
+            guard visited.insert(root.pid).inserted else { continue }
+            result.append(root)
+            queue.append(root.pid)
+        }
+
+        var cursor = 0
+        while cursor < queue.count {
+            let parentPID = queue[cursor]
+            cursor += 1
+            guard let children = childrenByPPID[parentPID] else { continue }
+            for child in children {
+                guard !exclusionPolicy.isProtected(child) else { continue }
+                guard visited.insert(child.pid).inserted else { continue }
+                result.append(child)
+                queue.append(child.pid)
+            }
+        }
+
+        return result
+    }
+
+    /// Computes total CPU% across `root` and all its non-protected descendants.
+    public static func aggregatedCPUPercent(
+        for root: ProcessSample,
+        in allSamples: [ProcessSample],
+        exclusionPolicy: ExclusionPolicy = ExclusionPolicy()
+    ) -> Double {
+        let tree = collectProcessTree(
+            roots: [root],
+            allSamples: allSamples,
+            exclusionPolicy: exclusionPolicy
+        )
+        return tree.reduce(0.0) { $0 + $1.cpuPercent }
+    }
+}
+
+/// Filters and ranks running processes for the opt-in process picker, hiding background helper noise by default.
+public enum ProcessPickerFilter {
+    private static let noiseNameSubstrings: [String] = [
+        "helper",
+        "renderer",
+        "crashpad",
+        "shipit",
+        "widget",
+        "aperitif",
+        "resource-monitor",
+        "font-daemon",
+        "xpcservice",
+        "quicklook",
+        "thumbnail",
+        "mdworker",
+        "gpu-process",
+        "plug-in",
+        "plugin",
+        "extension"
+    ]
+
+    private static let noisePathSubstrings: [String] = [
+        "/contents/frameworks/",
+        "/plugins/",
+        ".appex/",
+        "/xpcservices/",
+        "/helpers/"
+    ]
+
+    private static let noiseBundleSuffixes: [String] = [
+        ".helper",
+        ".renderer",
+        ".widget",
+        ".extension",
+        ".xpc",
+        ".shipit"
+    ]
+
+    public static func isNoiseHelperProcess(_ sample: ProcessSample) -> Bool {
+        let lowerName = sample.name.lowercased()
+        if noiseNameSubstrings.contains(where: { lowerName.contains($0) }) {
+            return true
+        }
+        if let path = sample.executablePath?.lowercased(),
+           noisePathSubstrings.contains(where: { path.contains($0) }) {
+            return true
+        }
+        if let bundle = sample.bundleIdentifier?.lowercased(),
+           noiseBundleSuffixes.contains(where: { bundle.hasSuffix($0) }) {
+            return true
+        }
+        return false
+    }
+
+    public static func filterSelectable(
+        samples: [ProcessSample],
+        enrolledAgents: [EnrolledAgent],
+        userExclusions: [UserExclusionEntry],
+        searchText: String = "",
+        includeHelpers: Bool = false
+    ) -> [ProcessSample] {
+        let enrolledNames = Set(enrolledAgents.map { $0.processName.lowercased() })
+        let userExcludedNames = Set(userExclusions.map { $0.processName.lowercased() })
+        let policy = ExclusionPolicy(userExclusions: userExclusions)
+        let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
+
+        // Precompute tree CPU per PID for stable ranking and deduplication.
+        var treeCPUByPID: [Int32: Double] = [:]
+        var bestByKey: [String: ProcessSample] = [:]
+
+        for sample in samples {
+            if policy.isSystemProtected(sample) { continue }
+            if userExcludedNames.contains(sample.name.lowercased()) { continue }
+            if enrolledNames.contains(sample.name.lowercased()) { continue }
+            if !includeHelpers && isNoiseHelperProcess(sample) { continue }
+
+            let treeCPU = ProcessRadar.collectProcessTree(
+                roots: [sample],
+                childrenByPPID: childrenByPPID,
+                exclusionPolicy: policy
+            ).reduce(0.0) { $0 + $1.cpuPercent }
+            treeCPUByPID[sample.pid] = treeCPU
+
+            let key = "\(sample.name.lowercased())|\(sample.bundleIdentifier ?? "")"
+            if let existing = bestByKey[key] {
+                let existingCPU = treeCPUByPID[existing.pid] ?? existing.cpuPercent
+                if (sample.isGUIApp && !existing.isGUIApp) || treeCPU > existingCPU {
+                    bestByKey[key] = sample
+                }
+            } else {
+                bestByKey[key] = sample
+            }
+        }
+
+        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return bestByKey.values
+            .filter {
+                needle.isEmpty ||
+                $0.name.lowercased().contains(needle) ||
+                ($0.bundleIdentifier?.lowercased().contains(needle) ?? false)
+            }
+            .sorted { lhs, rhs in
+                if lhs.isGUIApp != rhs.isGUIApp { return lhs.isGUIApp && !rhs.isGUIApp }
+                let lhsCPU = treeCPUByPID[lhs.pid] ?? lhs.cpuPercent
+                let rhsCPU = treeCPUByPID[rhs.pid] ?? rhs.cpuPercent
+                if lhsCPU != rhsCPU { return lhsCPU > rhsCPU }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
     }
 }

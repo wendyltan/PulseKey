@@ -27,8 +27,10 @@ private final class FakeSerialConnection: SerialConnection, @unchecked Sendable 
 
     private let lock = NSLock()
     private var _isOpen = false
-    private(set) var sentLines: [String] = []
+    private var _sentLines: [String] = []
     var failNextSendError: Error?
+
+    var sentLines: [String] { lock.withLock { _sentLines } }
 
     var isOpen: Bool {
         lock.lock()
@@ -52,7 +54,7 @@ private final class FakeSerialConnection: SerialConnection, @unchecked Sendable 
         let injectedError = failNextSendError
         failNextSendError = nil
         if openState && injectedError == nil, let line = String(data: data, encoding: .utf8) {
-            sentLines.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
+            _sentLines.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         lock.unlock()
         if let injectedError {
@@ -139,6 +141,160 @@ private final class StubWindowActivator: WindowActivator, @unchecked Sendable {
 }
 
 final class CoordinatorAndSocketTests: XCTestCase {
+    func testSnapshotPublicationTracksDisplayChangesAndPickerVisibility() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pk-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let prefsStore = PreferencesStore(fileURL: tempDir.appendingPathComponent("prefs.json"))
+        prefsStore.save(PulseKeyPreferences(enrolledAgents: [EnrolledAgent(displayName: "Agent", processName: "agent")]))
+        let sampler = StubProcessSampler()
+        let agent = ProcessSample(pid: 200, pgid: 200, ppid: 1, name: "agent")
+        sampler.setSamples([agent])
+        let coordinator = PulseKeyCoordinator(
+            preferencesStore: prefsStore, portDiscovery: FakePortDiscovery(), processSampler: sampler
+        )
+        let published = DispatchSemaphore(value: 0)
+        coordinator.onSnapshotChanged = { _ in published.signal() }
+
+        coordinator.refreshProcessesAndTelemetry()
+        XCTAssertEqual(published.wait(timeout: .now() + 1), .success)
+
+        let background = ProcessSample(pid: 201, pgid: 201, ppid: 1, name: "background", cpuPercent: 45)
+        sampler.setSamples([agent, background])
+        coordinator.refreshPortsAndAutoConnect()
+        coordinator.refreshProcessesAndTelemetry()
+        XCTAssertEqual(published.wait(timeout: .now() + 0.2), .timedOut)
+        XCTAssertEqual(coordinator.snapshot().liveSamples, [agent, background])
+
+        coordinator.setProcessPickerVisible(true)
+        XCTAssertEqual(published.wait(timeout: .now() + 1), .success)
+        coordinator.setProcessPickerVisible(false)
+        coordinator.updateHardwarePreferences { $0.brightness = 55 }
+        XCTAssertEqual(published.wait(timeout: .now() + 1), .success)
+    }
+
+    func testIdleSerialPulseContinuesWithoutRepublishingStableUI() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pk-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let discovery = FakePortDiscovery()
+        discovery.setPorts([SerialPortDescriptor(path: "/dev/cu.usbmodem101")])
+        let factory = FakeSerialConnectionFactory()
+        let coordinator = PulseKeyCoordinator(
+            preferencesStore: PreferencesStore(fileURL: tempDir.appendingPathComponent("prefs.json")),
+            portDiscovery: discovery,
+            connectionFactory: factory,
+            processSampler: StubProcessSampler()
+        )
+        let connected = DispatchSemaphore(value: 0)
+        coordinator.onSnapshotChanged = { snap in
+            if snap.connectionStatus == .connected { connected.signal() }
+        }
+        coordinator.start(startSocketServer: false)
+        defer { coordinator.stop() }
+        let conn = try XCTUnwrap(factory.lastConnection)
+        conn.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#)
+        XCTAssertEqual(connected.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(connected.wait(timeout: .now() + 1.2), .timedOut)
+        let pulses = conn.sentLines.filter { $0.contains(#""t":"pulse""#) }
+        XCTAssertGreaterThan(pulses.count, 1)
+        XCTAssertTrue(pulses.allSatisfy { $0.contains(#""state":"idle""#) })
+
+        coordinator.triggerPeakTelemetryTest()
+        XCTAssertEqual(connected.wait(timeout: .now() + 1), .success)
+        let deadline = Date().addingTimeInterval(1)
+        while !conn.sentLines.contains(where: { $0.contains(#""agent":"SelfTest""#) }), Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertTrue(conn.sentLines.contains { $0.contains(#""agent":"SelfTest""#) })
+    }
+
+    func testLaneFocusAndDualPreviewUseTheSamePulseAsSerial() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pk-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let preferences = PreferencesStore(fileURL: tempDir.appendingPathComponent("prefs.json"))
+        let codex = EnrolledAgent(displayName: "Codex", processName: "codex")
+        let antigravity = EnrolledAgent(displayName: "Antigravity", processName: "Antigravity")
+        preferences.save(PulseKeyPreferences(enrolledAgents: [codex, antigravity]))
+        let sampler = StubProcessSampler()
+        sampler.setSamples([
+            ProcessSample(pid: 100, pgid: 100, ppid: 1, name: "codex", cpuPercent: 40),
+            ProcessSample(pid: 200, pgid: 200, ppid: 1, name: "Antigravity", cpuPercent: 15)
+        ])
+        let discovery = FakePortDiscovery()
+        discovery.setPorts([SerialPortDescriptor(path: "/dev/cu.usbmodem101")])
+        let factory = FakeSerialConnectionFactory()
+        let coordinator = PulseKeyCoordinator(
+            preferencesStore: preferences, portDiscovery: discovery, connectionFactory: factory,
+            processSampler: sampler, windowActivator: StubWindowActivator()
+        )
+        let restored = expectation(description: "Live lanes restored")
+        let previewed = DispatchSemaphore(value: 0)
+        coordinator.onSnapshotChanged = { snapshot in
+            if snapshot.latestPulse.agent == "SelfTest" {
+                previewed.signal()
+            } else if snapshot.lastEventNote == "Dual-lane telemetry test ended" {
+                restored.fulfill()
+            }
+        }
+        coordinator.start(startSocketServer: false)
+        defer { coordinator.stop() }
+        let conn = try XCTUnwrap(factory.lastConnection)
+        conn.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#)
+
+        let live = coordinator.snapshot()
+        XCTAssertEqual(live.laneAgentIDs, [codex.id, antigravity.id])
+        XCTAssertEqual(coordinator.triggerFocusJump()?.targetPID, 100)
+        XCTAssertEqual(coordinator.triggerFocusJump(agentID: live.laneAgentIDs[1])?.targetPID, 200)
+        coordinator.triggerDualLaneTest(durationSeconds: 0.35)
+        XCTAssertEqual(previewed.wait(timeout: .now() + 1), .success)
+        let demo = coordinator.snapshot()
+        XCTAssertTrue(demo.laneAgentIDs.isEmpty)
+        XCTAssertEqual(demo.latestPulse.displayLanes.map(\.tag), ["HYD-H", "SOL-H"])
+
+        wait(for: [restored], timeout: 1)
+        XCTAssertEqual(coordinator.snapshot().latestPulse, live.latestPulse)
+        let demoLines = conn.sentLines.filter { $0.contains(#""agent":"SelfTest""#) }
+        XCTAssertFalse(demoLines.isEmpty)
+        for line in demoLines {
+            XCTAssertLessThanOrEqual(line.utf8.count + 1, 512)
+            XCTAssertTrue(line.contains(#""ecg_ms":"#))
+            XCTAssertEqual(try JSONDecoder().decode(PulseMessage.self, from: Data(line.utf8)), demo.latestPulse)
+        }
+    }
+
+    func testNonblockingTTYReadDistinguishesDrainedInputFromEOF() throws {
+        var master: Int32 = -1
+        var slave: Int32 = -1
+        var name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let result = openpty(&master, &slave, &name, nil, nil)
+        try XCTSkipIf(result != 0, "Unable to allocate a test pseudo-terminal")
+        defer {
+            if master >= 0 { Darwin.close(master) }
+            Darwin.close(slave)
+        }
+        let path = try XCTUnwrap(name.withUnsafeBufferPointer {
+            $0.baseAddress.flatMap { String(validatingCString: $0) }
+        })
+        let conn = POSIXSerialConnection(portPath: path)
+        defer { conn.close() }
+        let received = DispatchSemaphore(value: 0)
+        let disconnected = DispatchSemaphore(value: 0)
+        conn.onLineReceived = { line in
+            XCTAssertEqual(line, "hello")
+            received.signal()
+        }
+        conn.onDisconnected = { _ in disconnected.signal() }
+        try conn.open()
+
+        let payload = Array("hello\n".utf8)
+        XCTAssertEqual(payload.withUnsafeBytes { Darwin.write(master, $0.baseAddress, $0.count) }, payload.count)
+        XCTAssertEqual(received.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(disconnected.wait(timeout: .now() + 0.2), .timedOut)
+
+        Darwin.close(master)
+        master = -1
+        XCTAssertEqual(disconnected.wait(timeout: .now() + 1), .success)
+    }
+
     func testGateSocketBridgePassthroughAndHardwareApprovalFlow() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pk-\(UUID().uuidString.prefix(8))")
@@ -347,7 +503,7 @@ final class CoordinatorAndSocketTests: XCTestCase {
         XCTAssertEqual(coordinator.snapshot().deviceMAC, "48:CA:43:A4:CB:D0")
         XCTAssertEqual(coordinator.snapshot().boardFPS, 60)
 
-        // Hardware slider updates must NOT invoke `/bin/ps` (processSampler).
+        // Hardware slider updates must not invoke the process sampler.
         let callsBeforeSlider = sampler.sampleCallCount
         coordinator.updateHardwarePreferences { $0.brightness = 55 }
         XCTAssertEqual(sampler.sampleCallCount, callsBeforeSlider)

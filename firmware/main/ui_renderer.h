@@ -19,6 +19,13 @@ typedef struct {
     uint8_t dots[PK_MAX_DOTS];
     char msg[PK_MAX_MSG_LEN + 1];
     bool online;
+    pk_pulse_lane_t lanes[PK_MAX_LANES];
+    uint8_t lane_count;
+    uint16_t phase[PK_MAX_LANES];
+    uint8_t phase_count;
+    bool has_ecg_ms;
+    uint32_t ecg_ms;
+    uint32_t ecg_received_ms;
 
     // Gate overlay state
     bool gate_active;
@@ -31,7 +38,13 @@ typedef struct {
 } ui_view_state_t;
 
 typedef struct {
-    ecg_engine_t ecg;
+    uint8_t phosphor[ECG_SCOPE_W * ECG_SCOPE_H];
+    ecg_engine_t ecg[PK_MAX_LANES];
+    char lane_tags[PK_MAX_LANES][PK_MAX_LANE_TAG_LEN + 1];
+    uint8_t active_tracks;
+    bool used_host_clock;
+    pk_rgb8_t rgb_color;
+    float rgb_flash;
     bool prev_gate_active;
     bool top_dirty;
     bool bot_dirty;

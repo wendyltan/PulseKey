@@ -4,6 +4,12 @@ import Foundation
 public enum PulseKeyProtocol {
     public static let version: Int = 1
     public static let maxLineBytes: Int = 512
+    public static let maxLanes: Int = 3
+    public static let ecgClockPeriodMilliseconds = 960_000
+
+    public static var ecgClockMilliseconds: Int {
+        Int((DispatchTime.now().uptimeNanoseconds / 1_000_000) % UInt64(ecgClockPeriodMilliseconds))
+    }
 }
 
 /// Visual & behavioral state of an enrolled agent or overall system.
@@ -64,6 +70,22 @@ public enum GateDecision: String, Codable, Sendable, Equatable {
 
 // MARK: - Host -> Device Messages
 
+public struct PulseLane: Codable, Sendable, Equatable {
+    public let tag: String
+    public let color: String
+    public let bpm: Int
+    public let amp: Double
+    public let state: AgentState
+
+    public init(tag: String, color: String, bpm: Int, amp: Double, state: AgentState) {
+        self.tag = ProtocolSanitizer.truncateASCII(tag, maxChars: 8)
+        self.color = ProtocolSanitizer.sanitizeHexColor(color)
+        self.bpm = min(max(bpm, 45), 180)
+        self.amp = ProtocolSanitizer.pulseAmplitude(amp)
+        self.state = state
+    }
+}
+
 public struct PulseMessage: Codable, Sendable, Equatable {
     public let t: String
     public let v: Int
@@ -74,6 +96,13 @@ public struct PulseMessage: Codable, Sendable, Equatable {
     public let color: String
     public let dots: [Int]
     public let msg: String
+    public let lanes: [PulseLane]?
+    public let phase: [Int]?
+
+    public var displayLanes: [PulseLane] {
+        if let lanes, !lanes.isEmpty { return Array(lanes.prefix(PulseKeyProtocol.maxLanes)) }
+        return [PulseLane(tag: agent, color: color, bpm: bpm, amp: amp, state: state)]
+    }
 
     public init(
         agent: String,
@@ -83,6 +112,8 @@ public struct PulseMessage: Codable, Sendable, Equatable {
         color: String,
         dots: [Int],
         msg: String,
+        lanes: [PulseLane]? = nil,
+        phase: [Int]? = nil,
         v: Int = PulseKeyProtocol.version
     ) {
         self.t = "pulse"
@@ -90,10 +121,15 @@ public struct PulseMessage: Codable, Sendable, Equatable {
         self.agent = ProtocolSanitizer.truncate(agent, maxChars: 16)
         self.state = state
         self.bpm = min(max(bpm, 45), 180)
-        self.amp = min(max(amp, 0.1), 1.0)
+        self.amp = ProtocolSanitizer.pulseAmplitude(amp)
         self.color = ProtocolSanitizer.sanitizeHexColor(color)
         self.dots = Array(dots.prefix(6)).map { min(max($0, 0), 4) }
         self.msg = ProtocolSanitizer.truncateASCII(msg, maxChars: 28)
+        self.lanes = lanes.map { Array($0.prefix(PulseKeyProtocol.maxLanes)) }
+        let laneCount = max(1, self.lanes?.count ?? 0)
+        self.phase = phase.flatMap { values in
+            values.count == laneCount && values.allSatisfy { (0..<60_000).contains($0) } ? values : nil
+        }
     }
 }
 
@@ -257,6 +293,8 @@ private struct EnvelopeHeader: Decodable {
 }
 
 public enum ProtocolCodec {
+    private static let maxECGClockBytes = 16 // ,"ecg_ms":959999
+
     private static let encoder: JSONEncoder = {
         let enc = JSONEncoder()
         enc.outputFormatting = [.withoutEscapingSlashes]
@@ -266,11 +304,24 @@ public enum ProtocolCodec {
     private static let decoder = JSONDecoder()
 
     /// Encodes a host-to-device message into a `\n`-terminated UTF-8 NDJSON line (<= 512 bytes).
-    public static func encodeLine(_ message: HostToDeviceMessage) throws -> Data {
+    public static func encodeLine(
+        _ message: HostToDeviceMessage,
+        ecgClockMilliseconds: Int? = nil
+    ) throws -> Data {
         let jsonData: Data
         switch message {
         case .pulse(let msg):
-            jsonData = try encoder.encode(msg)
+            var candidate = try encoder.encode(msg)
+            if candidate.count + 1 + maxECGClockBytes > PulseKeyProtocol.maxLineBytes {
+                // Keep every lane when a Unicode/escaped header would overflow the wire budget.
+                let compact = PulseMessage(
+                    agent: ProtocolSanitizer.truncateASCII(msg.agent, maxChars: 12),
+                    state: msg.state, bpm: msg.bpm, amp: msg.amp, color: msg.color,
+                    dots: msg.dots, msg: msg.msg, lanes: msg.lanes, phase: msg.phase, v: msg.v
+                )
+                candidate = try encoder.encode(compact)
+            }
+            jsonData = candidate
         case .gate(var msg):
             var candidate = try encoder.encode(msg)
             var maxCmdBytes = msg.cmd.utf8.count
@@ -302,10 +353,21 @@ public enum ProtocolCodec {
 
         var lineData = jsonData
         lineData.append(0x0A) // '\n'
+        if case .pulse = message, let ecgClockMilliseconds {
+            lineData = stampPulseLine(lineData, milliseconds: ecgClockMilliseconds)
+        }
         if lineData.count > PulseKeyProtocol.maxLineBytes {
             throw ProtocolCodecError.lineTooLong(bytes: lineData.count)
         }
         return lineData
+    }
+
+    /// Adds the clock to a cached, already encoded pulse immediately before the serial write.
+    static func stampPulseLine(_ line: Data, milliseconds: Int) -> Data {
+        let milliseconds = min(max(milliseconds, 0), PulseKeyProtocol.ecgClockPeriodMilliseconds - 1)
+        var stamped = Data(line.dropLast(2))
+        stamped.append(contentsOf: ",\"ecg_ms\":\(milliseconds)}\n".utf8)
+        return stamped
     }
 
     public static func encodeLineString(_ message: HostToDeviceMessage) throws -> String {
@@ -352,6 +414,11 @@ public enum ProtocolCodec {
 }
 
 public enum ProtocolSanitizer {
+    static func pulseAmplitude(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.1 }
+        return (min(max(value, 0.1), 1.0) * 1000).rounded() / 1000
+    }
+
     public static func truncate(_ value: String, maxChars: Int) -> String {
         guard maxChars > 0 else { return "" }
         if value.count <= maxChars { return value }

@@ -17,6 +17,7 @@ public final class PulseKeyStore {
     public private(set) var liveSamples: [ProcessSample] = []
     public private(set) var agentStatuses: [AgentLiveStatus] = []
     public private(set) var latestPulse: PulseMessage
+    public private(set) var laneAgentIDs: [UUID] = []
     public private(set) var frozenTargets: [FrozenTarget] = []
     public private(set) var activeGate: ActiveGateSession?
     public private(set) var lastEventNote: String?
@@ -31,7 +32,7 @@ public final class PulseKeyStore {
         self.latestPulse = coordinator.snapshot().latestPulse
 
         coordinator.onSnapshotChanged = { [weak self] snap in
-            Task { @MainActor [weak self] in
+            DispatchQueue.main.async { [weak self] in
                 self?.apply(snap)
             }
         }
@@ -49,6 +50,7 @@ public final class PulseKeyStore {
         self.liveSamples = snap.liveSamples
         self.agentStatuses = snap.agentStatuses
         self.latestPulse = snap.latestPulse
+        self.laneAgentIDs = snap.laneAgentIDs
         self.frozenTargets = snap.frozenTargets
         self.activeGate = snap.activeGate
         self.lastEventNote = snap.lastEventNote
@@ -197,12 +199,16 @@ public final class PulseKeyStore {
         coordinator.updateHardwarePreferences { $0.holdDurationMs = ms }
     }
 
-    public func triggerFocusJump() {
-        _ = coordinator.triggerFocusJump()
+    public func triggerFocusJump(agentID: UUID? = nil) {
+        _ = coordinator.triggerFocusJump(agentID: agentID)
     }
 
     public func triggerPeakTest() {
         coordinator.triggerPeakTelemetryTest()
+    }
+
+    public func triggerDualLaneTest() {
+        coordinator.triggerDualLaneTest()
     }
 
     public func triggerGateSelfTest() {
@@ -254,36 +260,30 @@ public final class PulseKeyStore {
         return nil
     }
 
-    public func selectableProcessSamples(searchText: String) -> [ProcessSample] {
-        let enrolledNames = Set(preferences.enrolledAgents.map { $0.processName.lowercased() })
-        let userExcludedNames = Set(preferences.userExclusions.map { $0.processName.lowercased() })
+    public func selectableProcessSamples(
+        searchText: String,
+        includeHelpers: Bool = false
+    ) -> [ProcessSample] {
+        ProcessPickerFilter.filterSelectable(
+            samples: liveSamples,
+            enrolledAgents: preferences.enrolledAgents,
+            userExclusions: preferences.userExclusions,
+            searchText: searchText,
+            includeHelpers: includeHelpers
+        )
+    }
+
+    func setProcessPickerVisible(_ isVisible: Bool) {
+        coordinator.setProcessPickerVisible(isVisible)
+    }
+
+    public func treeCPUPercent(for sample: ProcessSample) -> Double {
         let policy = ExclusionPolicy(userExclusions: preferences.userExclusions)
-
-        // Deduplicate by process name + bundleID, prioritizing GUI apps and higher CPU.
-        var bestByKey: [String: ProcessSample] = [:]
-        for sample in liveSamples {
-            if policy.isSystemProtected(sample) { continue }
-            if userExcludedNames.contains(sample.name.lowercased()) { continue }
-            if enrolledNames.contains(sample.name.lowercased()) { continue }
-
-            let key = "\(sample.name.lowercased())|\(sample.bundleIdentifier ?? "")"
-            if let existing = bestByKey[key] {
-                if (sample.isGUIApp && !existing.isGUIApp) || sample.cpuPercent > existing.cpuPercent {
-                    bestByKey[key] = sample
-                }
-            } else {
-                bestByKey[key] = sample
-            }
-        }
-
-        let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return bestByKey.values
-            .filter { needle.isEmpty || $0.name.lowercased().contains(needle) || ($0.bundleIdentifier?.lowercased().contains(needle) ?? false) }
-            .sorted { lhs, rhs in
-                if lhs.isGUIApp != rhs.isGUIApp { return lhs.isGUIApp && !rhs.isGUIApp }
-                if lhs.cpuPercent != rhs.cpuPercent { return lhs.cpuPercent > rhs.cpuPercent }
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
+        return ProcessRadar.aggregatedCPUPercent(
+            for: sample,
+            in: liveSamples,
+            exclusionPolicy: policy
+        )
     }
 
     public var systemProtectedNames: [String] {
