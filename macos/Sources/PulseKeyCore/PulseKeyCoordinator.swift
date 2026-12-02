@@ -135,6 +135,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var lastEventNote: String?
 
     private var pulseTimer: DispatchSourceTimer?
+    // Accessed only on the coordinator queue, including AVAudioEngine setup and teardown.
     private var heartbeatAudio: HeartbeatAudioEngine?
     private var pulseIntervalMs: Int?
     private var sampleTimer: DispatchSourceTimer?
@@ -197,7 +198,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences)
-        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled
+        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled ||
+            oldHW.audioPreset != preferences.hardware.audioPreset
         let snapshotPrefs = preferences
         if oldHW.brightness != snapshotPrefs.hardware.brightness ||
             oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
@@ -228,7 +230,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences.hardware)
-        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled
+        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled ||
+            oldHW.audioPreset != preferences.hardware.audioPreset
         let snapshotPrefs = preferences
         if oldHW.brightness != snapshotPrefs.hardware.brightness ||
             oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
@@ -246,6 +249,21 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             sendHardwareConfig(newHardware)
         }
         notifySnapshot()
+    }
+
+    /// Plays one tone without changing the saved preset or requiring an active heartbeat.
+    public func previewHeartbeatSound(preset: HeartbeatSoundPreset) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.reconcileHeartbeatAudio()
+            self.makeHeartbeatAudioIfNeeded()?.preview(preset) { [queue = self.queue, weak self] id in
+                queue.async { [weak self] in
+                    self?.heartbeatAudio?.finishPreview(id)
+                    self?.releaseQuietHeartbeatAudio()
+                }
+            }
+            self.releaseQuietHeartbeatAudio()
+        }
     }
 
     public func start(startSocketServer: Bool = true) {
@@ -304,11 +322,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         let server = gateServer
         let conn = connection
         let pingTask = handshakePingTask
-        let oldAudio = heartbeatAudio
         pulseTimer = nil
         pulseIntervalMs = nil
         sampleTimer = nil
-        heartbeatAudio = nil
+        queue.async { [weak self] in self?.heartbeatAudio = nil }
         gateServer = nil
         connection = nil
         handshakePingTask = nil
@@ -316,7 +333,6 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         wasConnectedForUnplugFreeze = false
         lock.unlock()
 
-        _ = oldAudio
         pingTask?.cancel()
         pTimer?.cancel()
         sTimer?.cancel()
@@ -554,7 +570,12 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             ? telemetry.pulse.preservingPhase(from: latestPulse, clockMilliseconds: PulseKeyProtocol.ecgClockMilliseconds)
             : telemetry.pulse
         laneAgentIDs = telemetry.laneAgentIDs
+        var heartbeatChanged = false
         if latestPulse != pulse {
+            if sampleTimer != nil && prefs.hardware.audioBeepEnabled {
+                heartbeatChanged = HeartbeatRhythm(enabled: true, pulse: latestPulse) !=
+                    HeartbeatRhythm(enabled: true, pulse: pulse)
+            }
             latestPulse = pulse
             encodedPulse = nil
         }
@@ -562,7 +583,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.unlock()
         refreshLock.unlock()
 
-        syncHeartbeatAudio()
+        if heartbeatChanged { syncHeartbeatAudio() }
         notifySnapshot()
     }
 
@@ -1077,45 +1098,36 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     private func syncHeartbeatAudio() {
-        var oldAudio: HeartbeatAudioEngine?
-        let needsCreate: Bool = lock.withLock {
-            guard sampleTimer != nil,
-                  let rhythm = HeartbeatRhythm(enabled: preferences.hardware.audioBeepEnabled, pulse: latestPulse) else {
-                oldAudio = heartbeatAudio
-                heartbeatAudio = nil
-                return false
-            }
-            if let existing = heartbeatAudio {
-                existing.update(rhythm)
-                return false
-            }
-            return true
+        queue.async { [weak self] in
+            self?.reconcileHeartbeatAudio()
         }
-        _ = oldAudio
-        oldAudio = nil
+    }
 
-        guard needsCreate else { return }
+    private func reconcileHeartbeatAudio() {
+        let (rhythm, preset) = lock.withLock {
+            let hardware = preferences.hardware
+            let rhythm = HeartbeatRhythm(enabled: sampleTimer != nil && hardware.audioBeepEnabled, pulse: latestPulse)
+            return (rhythm, hardware.audioPreset)
+        }
+        if rhythm != nil { _ = makeHeartbeatAudioIfNeeded() }
+        heartbeatAudio?.update(rhythm, preset: preset)
+        releaseQuietHeartbeatAudio()
+    }
 
-        let created = HeartbeatAudioEngine(queue: queue) { [weak self] in
-            guard let self else { return }
-            self.lock.withLock { self.heartbeatAudio?.tick() }
-        }
-        var discarded: HeartbeatAudioEngine?
-        lock.withLock {
-            guard sampleTimer != nil,
-                  let rhythm = HeartbeatRhythm(enabled: preferences.hardware.audioBeepEnabled, pulse: latestPulse) else {
-                discarded = created
-                return
-            }
-            if let existing = heartbeatAudio {
-                existing.update(rhythm)
-                discarded = created
-            } else {
-                heartbeatAudio = created
-                created?.update(rhythm)
+    private func makeHeartbeatAudioIfNeeded() -> HeartbeatAudioEngine? {
+        if heartbeatAudio == nil {
+            heartbeatAudio = HeartbeatAudioEngine(queue: queue) { [weak self] in
+                guard let self else { return }
+                self.reconcileHeartbeatAudio()
+                self.heartbeatAudio?.tick()
+                self.releaseQuietHeartbeatAudio()
             }
         }
-        _ = discarded
+        return heartbeatAudio
+    }
+
+    private func releaseQuietHeartbeatAudio() {
+        if heartbeatAudio?.needsAudio == false { heartbeatAudio = nil }
     }
 
     private func sendHardwareConfig(_ hw: HardwareConfig) {
