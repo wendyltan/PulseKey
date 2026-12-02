@@ -153,7 +153,7 @@ public enum HeartbeatSoundPreset: String, CaseIterable, Codable, Equatable, Send
     }
 }
 
-/// Hardware configuration synced to the ESP32-S3 via `cfg`.
+/// Hardware configuration and host-local heartbeat audio preferences.
 public struct HardwareConfig: Codable, Equatable, Sendable {
     public var brightness: Int
     public var rgbEnabled: Bool
