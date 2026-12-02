@@ -195,6 +195,10 @@ public final class PulseKeyStore {
         coordinator.updateHardwarePreferences { $0.rgbEnabled = enabled }
     }
 
+    public func updateAudioBeepEnabled(_ enabled: Bool) {
+        coordinator.updateHardwarePreferences { $0.audioBeepEnabled = enabled }
+    }
+
     public func updateHoldDurationMs(_ ms: Int) {
         coordinator.updateHardwarePreferences { $0.holdDurationMs = ms }
     }

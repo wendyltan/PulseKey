@@ -146,13 +146,24 @@ public final class MacOSProcessSampler: ProcessSampler, @unchecked Sendable {
 
 /// Evaluates enrolled agents against live OS process samples and builds `pulse` telemetry.
 public final class ProcessRadar: @unchecked Sendable {
+    private struct CPUActivity {
+        let pids: [Int32]
+        var highSince: Date?
+        var lastActive: Date?
+    }
+
+    private static let shellNoiseMarkers = [
+        "renderer", "gpu", "crashpad", "bare-modifier-monitor", "networkservice", "storageservice",
+        "webkit.webcontent", "webkit.networking", " helper.app/", " (aperitif)"
+    ]
+
     private let lock = NSLock()
-    private var previousCPUHighTimestamp: [UUID: Date] = [:]
+    private var cpuActivity: [UUID: CPUActivity] = [:]
     private let activeCPUThreshold: Double
     private let idleCooldownSeconds: TimeInterval
 
     public init(
-        activeCPUThreshold: Double = 3.0,
+        activeCPUThreshold: Double = 6.0,
         idleCooldownSeconds: TimeInterval = 4.0
     ) {
         self.activeCPUThreshold = activeCPUThreshold
@@ -166,65 +177,96 @@ public final class ProcessRadar: @unchecked Sendable {
         exclusionPolicy: ExclusionPolicy,
         now: Date = Date()
     ) -> [AgentLiveStatus] {
-        guard enrolledAgents.contains(where: \.isEnabled) else { return [] }
-        var statuses: [AgentLiveStatus] = []
+        evaluate(enrolledAgents: enrolledAgents, samples: samples, isSystemFrozen: isSystemFrozen,
+                 exclusionPolicy: exclusionPolicy, now: now, readT3Threads: { _ in [] }).statuses
+    }
 
+    func evaluate(
+        enrolledAgents: [EnrolledAgent],
+        samples: [ProcessSample],
+        isSystemFrozen: Bool,
+        exclusionPolicy: ExclusionPolicy,
+        now: Date,
+        readT3Threads: (Bool) -> [T3ActiveThread]
+    ) -> (statuses: [AgentLiveStatus], threads: [T3ActiveThread]) {
         lock.lock()
         defer { lock.unlock() }
 
+        let enabled = enrolledAgents.filter(\.isEnabled)
+        cpuActivity = cpuActivity.filter { entry in enabled.contains { $0.id == entry.key } }
+        guard !enabled.isEmpty else { return ([], readT3Threads(false)) }
+
+        let matches = enabled.map { agent in
+            (agent: agent, roots: samples.filter { agent.matches($0) && !exclusionPolicy.isProtected($0) })
+        }
+        let t3Owner = matches.first {
+            !isSystemFrozen && $0.agent.isT3Code && $0.roots.contains { !$0.isStopped }
+        }?.agent.id
+        let threads = readT3Threads(t3Owner != nil)
         let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
 
-        for agent in enrolledAgents where agent.isEnabled {
-            let roots = samples.filter { sample in
-                agent.matches(sample) && !exclusionPolicy.isProtected(sample)
-            }
-            let tree = Self.collectProcessTree(
-                roots: roots,
-                childrenByPPID: childrenByPPID,
-                exclusionPolicy: exclusionPolicy
-            )
+        let statuses = matches.map { agent, roots in
             let pids = roots.map(\.pid)
             let pgids = Array(Set(roots.map(\.pgid))).sorted()
-            let totalCPU = tree.reduce(0.0) { $0 + $1.cpuPercent }
             let allStopped = !roots.isEmpty && roots.allSatisfy(\.isStopped)
+            var totalCPU = 0.0
+            var activeProcess: String?
+            var lastActivity = now
 
             let state: AgentState
             let detail: String
 
             if isSystemFrozen || allStopped {
+                cpuActivity[agent.id] = nil
                 state = .frozen
                 detail = roots.isEmpty ? "FROZEN" : "FROZEN (\(roots.count)p)"
             } else if roots.isEmpty {
+                cpuActivity[agent.id] = nil
                 state = .idle
                 detail = "NOT RUNNING"
-            } else if totalCPU >= activeCPUThreshold {
-                previousCPUHighTimestamp[agent.id] = now
-                state = .running
-                detail = String(format: "CPU %.1f%%", totalCPU)
-            } else if let lastHigh = previousCPUHighTimestamp[agent.id],
-                      now.timeIntervalSince(lastHigh) <= idleCooldownSeconds {
-                state = .waiting
-                detail = "AWAITING"
+            } else if agent.isT3Code {
+                state = agent.id == t3Owner && !threads.isEmpty ? .running : .idle
+                detail = state == .running ? "RUNNING THREADS: \(threads.count)" : "IDLE"
             } else {
-                state = .idle
-                detail = String(format: "IDLE %.1f%%", totalCPU)
+                let activityProcesses = Self.collectProcessTree(
+                    roots: roots, childrenByPPID: childrenByPPID, exclusionPolicy: exclusionPolicy
+                ).filter { pids.contains($0.pid) || !Self.isShellNoise($0) }
+                totalCPU = activityProcesses.reduce(0) { $0 + $1.cpuPercent }
+                activeProcess = activityProcesses.max(by: { $0.cpuPercent < $1.cpuPercent })?.name
+                var activity = cpuActivity[agent.id] ?? CPUActivity(pids: pids)
+                if activity.pids != pids { activity = CPUActivity(pids: pids) }
+                // UI-triggered refreshes can arrive twice within one regular CPU sampling interval.
+                let high = totalCPU >= activeCPUThreshold
+                let sustained = high && (activity.highSince.map { now.timeIntervalSince($0) >= 0.75 } ?? false)
+                if sustained { activity.lastActive = now }
+                activity.highSince = high ? (activity.highSince ?? now) : nil
+                cpuActivity[agent.id] = activity
+                lastActivity = activity.lastActive ?? now
+
+                if sustained {
+                    state = .running
+                    detail = String(format: "CPU %.1f%%", totalCPU)
+                } else if now.timeIntervalSince(lastActivity) <= idleCooldownSeconds, activity.lastActive != nil {
+                    state = .waiting
+                    detail = "AWAITING"
+                } else {
+                    state = .idle
+                    detail = String(format: "IDLE %.1f%%", totalCPU)
+                }
             }
 
-            let lastActivity = previousCPUHighTimestamp[agent.id] ?? now
-            statuses.append(
-                AgentLiveStatus(
-                    agent: agent,
-                    matchingPIDs: pids,
-                    matchingPGIDs: pgids,
-                    totalCPUPercent: totalCPU,
-                    state: state,
-                    statusDetail: detail,
-                    lastActivityAt: lastActivity
-                )
+            return AgentLiveStatus(
+                agent: agent, matchingPIDs: pids, matchingPGIDs: pgids, totalCPUPercent: totalCPU,
+                state: state, statusDetail: detail, lastActivityAt: lastActivity, activeProcessName: activeProcess
             )
         }
+        return (statuses, threads)
+    }
 
-        return statuses
+    private static func isShellNoise(_ sample: ProcessSample) -> Bool {
+        let name = sample.name.lowercased()
+        let path = sample.executablePath?.lowercased() ?? ""
+        return shellNoiseMarkers.contains { name.contains($0) || path.contains($0) }
     }
 
     public func buildPulseMessage(
@@ -252,13 +294,13 @@ public final class ProcessRadar: @unchecked Sendable {
         let dominant = dominantAgent(in: statuses)
         if isSystemFrozen {
             return RadarTelemetry(PulseMessage(
-                agent: dominant?.agent.displayName ?? "PulseKey", state: .frozen, bpm: 45, amp: 0.2,
+                agent: dominant?.agent.telemetryName ?? "PulseKey", state: .frozen, bpm: 45, amp: 0.2,
                 color: AgentState.frozen.defaultColorHex, dots: padDots([]), msg: "USB UNPLUGGED - FROZEN"
             ))
         }
         if hasActiveGate {
             return RadarTelemetry(PulseMessage(
-                agent: dominant?.agent.displayName ?? "Gate", state: .error, bpm: 168, amp: 1, color: "#EF4444",
+                agent: dominant?.agent.telemetryName ?? "Gate", state: .error, bpm: 168, amp: 1, color: "#EF4444",
                 dots: dots, msg: "GATE: \(activeGateRule ?? "CONFIRM")"
             ))
         }
@@ -285,16 +327,17 @@ public final class ProcessRadar: @unchecked Sendable {
             ))
         }
 
-        let t3Owner = statuses.first { $0.agent.isT3Code && $0.primaryPID != nil && $0.state != .frozen }
+        let t3Owner = statuses.first {
+            $0.agent.isEnabled && $0.agent.isT3Code && $0.primaryPID != nil && $0.state == .running
+        }
         var candidates: [LaneCandidate] = []
         for status in statuses {
             if status.id == t3Owner?.id, !t3Threads.isEmpty {
                 for (index, thread) in t3Threads.prefix(PulseKeyProtocol.maxLanes).enumerated() {
                     candidates.append(LaneCandidate(status: status, thread: thread,
-                                                    cpu: status.totalCPUPercent / Double(t3Threads.count),
                                                     bpmOffset: index * -7))
                 }
-            } else if status.primaryPID != nil && status.state.focusPriority >= AgentState.running.focusPriority {
+            } else if status.primaryPID != nil && (status.state == .running || status.state == .waiting) {
                 candidates.append(LaneCandidate(status: status))
             }
         }
@@ -318,7 +361,7 @@ public final class ProcessRadar: @unchecked Sendable {
         let lead = lanes[dominantIndex]
         let owner = visible[dominantIndex]
         return RadarTelemetry(PulseMessage(
-            agent: owner.status.agent.displayName, state: lead.state, bpm: lead.bpm, amp: lead.amp,
+            agent: owner.status.agent.telemetryName, state: lead.state, bpm: lead.bpm, amp: lead.amp,
             color: lead.color, dots: dots, msg: owner.message, lanes: lanes
         ), laneAgentIDs: visible.map { $0.status.id })
     }

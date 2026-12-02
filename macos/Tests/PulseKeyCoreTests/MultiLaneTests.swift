@@ -17,8 +17,11 @@ final class MultiLaneTests: XCTestCase {
             ProcessSample(pid: 30, pgid: 30, ppid: 1, name: "codex-cli", cpuPercent: 8),
             ProcessSample(pid: 40, pgid: 40, ppid: 1, name: "DSH", cpuPercent: 4)
         ]
+        _ = radar.evaluate(enrolledAgents: agents, samples: samples,
+                           isSystemFrozen: false, exclusionPolicy: ExclusionPolicy(), now: now.addingTimeInterval(-1))
         let statuses = radar.evaluate(enrolledAgents: agents, samples: samples,
                                       isSystemFrozen: false, exclusionPolicy: ExclusionPolicy(), now: now)
+        XCTAssertEqual(statuses.map(\.state), [.running, .running, .running, .idle])
         let telemetry = radar.buildTelemetry(statuses: statuses, isSystemFrozen: false, hasActiveGate: false)
         let lanes = telemetry.pulse.lanes ?? []
         XCTAssertEqual(lanes.map(\.tag), ["CDX", "AGY", "CDX"])
@@ -39,6 +42,29 @@ final class MultiLaneTests: XCTestCase {
                                                 hasActiveGate: false).pulse.lanes ?? []
         XCTAssertEqual(waitingLanes.first?.color, "#F59E0B")
         XCTAssertEqual(Set(waitingLanes.map(\.color)).count, 3)
+    }
+
+    func testOnlyConcurrentActivitySplitsLanes() {
+        let radar = ProcessRadar()
+        func status(_ name: String, pid: Int32, state: AgentState) -> AgentLiveStatus {
+            let agent = EnrolledAgent(displayName: name, processName: name)
+            return AgentLiveStatus(agent: agent, matchingPIDs: [pid], matchingPGIDs: [pid],
+                                   totalCPUPercent: 6, state: state, statusDetail: "")
+        }
+        let first = status("Codex", pid: 1, state: .running)
+        let second = status("Antigravity (Beta)", pid: 2, state: .waiting)
+        let idle = status("ChatGPT", pid: 3, state: .idle)
+        let error = status("Test error", pid: 4, state: .error)
+        let frozen = status("Frozen", pid: 5, state: .frozen)
+        func telemetry(_ statuses: [AgentLiveStatus]) -> RadarTelemetry {
+            radar.buildTelemetry(statuses: statuses, isSystemFrozen: false, hasActiveGate: false)
+        }
+        XCTAssertEqual(telemetry([]).pulse.displayLanes.count, 1)
+        XCTAssertEqual(telemetry([idle, frozen]).pulse.displayLanes.count, 1)
+        XCTAssertEqual(telemetry([first, idle, error, frozen]).laneAgentIDs, [first.id])
+        XCTAssertEqual(telemetry([idle, second]).pulse.agent, "Antigravity")
+        XCTAssertEqual(telemetry([first, second, idle]).laneAgentIDs, [first.id, second.id])
+        XCTAssertEqual(telemetry([error, idle]).pulse.state, .error)
     }
 
     func testSynchronizedSweepAndPhaseMatchFirmwareVectors() {
@@ -69,34 +95,24 @@ final class MultiLaneTests: XCTestCase {
         XCTAssertEqual(initial.deflection(pixelsBehindHead: 0), updated.deflection(pixelsBehindHead: 0), accuracy: 1e-6)
     }
 
-    func testT3MetadataPollRequiresLiveEnabledEnrollmentAndThrottles() {
-        let enrolled = EnrolledAgent(displayName: "T3", processName: "T3 Code")
-        var disabled = enrolled
-        disabled.isEnabled = false
-        let other = EnrolledAgent(displayName: "T3 Code", processName: "UnrelatedProcess")
-        func status(_ agent: EnrolledAgent, pid: Int32?) -> AgentLiveStatus {
-            AgentLiveStatus(agent: agent, matchingPIDs: pid.map { [$0] } ?? [],
-                            matchingPGIDs: [], totalCPUPercent: 0, state: .idle, statusDetail: "")
-        }
+    func testT3MetadataPollThrottlesAndRetainsThreadsOnTransientLock() {
         var poll = T3MetadataPoll()
         let start = DispatchTime(uptimeNanoseconds: 1)
         let metadata = [T3ActiveThread(provider: "codex", model: "gpt-6.2-sol", effort: "high")]
         var reads = 0
         var nextResult: [T3ActiveThread]? = metadata
         func read() -> [T3ActiveThread]? { reads += 1; return nextResult }
-        XCTAssertTrue(poll.update(statuses: [status(disabled, pid: 10), status(enrolled, pid: nil),
-                                             status(other, pid: 11)], now: start, read: read).isEmpty)
+        XCTAssertTrue(poll.update(isEligible: false, now: start, read: read).isEmpty)
         XCTAssertEqual(reads, 0)
-        let live = [status(enrolled, pid: 10)]
-        XCTAssertEqual(poll.update(statuses: live, now: start, read: read), metadata)
-        XCTAssertEqual(poll.update(statuses: live, now: start + .milliseconds(500), read: read), metadata)
+        XCTAssertEqual(poll.update(isEligible: true, now: start, read: read), metadata)
+        XCTAssertEqual(poll.update(isEligible: true, now: start + .milliseconds(500), read: read), metadata)
         XCTAssertEqual(reads, 1)
         // Transient SQLITE_BUSY (nil) retains cached threads without flickering to empty
         nextResult = nil
-        XCTAssertEqual(poll.update(statuses: live, now: start + .seconds(1), read: read), metadata)
+        XCTAssertEqual(poll.update(isEligible: true, now: start + .seconds(1), read: read), metadata)
         XCTAssertEqual(reads, 2)
         nextResult = metadata
-        XCTAssertTrue(poll.update(statuses: [], now: start + .seconds(2), read: read).isEmpty)
+        XCTAssertTrue(poll.update(isEligible: false, now: start + .seconds(2), read: read).isEmpty)
         XCTAssertEqual(reads, 2)
     }
 
@@ -134,18 +150,61 @@ final class MultiLaneTests: XCTestCase {
         XCTAssertTrue(T3MetadataReader(databaseURL: directory.appendingPathComponent("missing")).runningThreads().isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("missing").path))
 
-        let t3 = EnrolledAgent(displayName: "My harness", processName: "T3 Code (Beta)",
+        let t3 = EnrolledAgent(displayName: "T3 Code (Beta)", processName: "T3 Code (Beta)",
                                bundleIdentifier: "com.t3tools.t3code")
-        let status = AgentLiveStatus(agent: t3, matchingPIDs: [42], matchingPGIDs: [42],
-                                     totalCPUPercent: 24, state: .idle, statusDetail: "IDLE")
-        let telemetry = ProcessRadar().buildTelemetry(statuses: [status], isSystemFrozen: false,
-                                                       hasActiveGate: false, t3Threads: threads)
+        let samples = [
+            ProcessSample(pid: 42, pgid: 42, ppid: 1, name: "T3 Code (Beta)", cpuPercent: 60),
+            ProcessSample(pid: 43, pgid: 42, ppid: 42, name: "T3 Helper (Renderer)", cpuPercent: 95)
+        ]
+        let radar = ProcessRadar()
+        let now = Date()
+        func evaluate(_ seconds: TimeInterval, threads: [T3ActiveThread]) -> RadarTelemetry {
+            let result = radar.evaluate(enrolledAgents: [t3], samples: samples, isSystemFrozen: false,
+                                        exclusionPolicy: ExclusionPolicy(), now: now.addingTimeInterval(seconds)) {
+                XCTAssertTrue($0)
+                return threads
+            }
+            XCTAssertEqual(result.statuses.map(\.state), [threads.isEmpty ? .idle : .running])
+            return radar.buildTelemetry(statuses: result.statuses, isSystemFrozen: false,
+                                        hasActiveGate: false, t3Threads: result.threads)
+        }
+        let telemetry = evaluate(0, threads: threads)
         let lanes = telemetry.pulse.lanes ?? []
         XCTAssertEqual(lanes.map(\.tag), ["HYD-H", "SOL-H"])
         XCTAssertEqual(lanes.map(\.color), ["#00E5FF", "#10B981"])
         XCTAssertEqual(lanes.map(\.state), [.running, .running])
         XCTAssertNotEqual(lanes[0].bpm, lanes[1].bpm)
         XCTAssertEqual(telemetry.laneAgentIDs, [t3.id, t3.id])
-        XCTAssertEqual(telemetry.pulse.msg, "RUN: gemini-4-hydrogen high")
+        XCTAssertEqual(telemetry.pulse.agent, "T3 Code")
+        XCTAssertEqual(telemetry.pulse.msg, "RUN: HYD-H gemini-4")
+        XCTAssertEqual(telemetry.pulse.dots.first, 2)
+        let single = evaluate(1, threads: Array(threads.suffix(1)))
+        XCTAssertEqual(single.pulse.displayLanes.count, 1)
+        XCTAssertEqual(single.pulse.msg, "RUN: SOL-H gpt-6.2")
+        for seconds in [2.0, 3.0] {
+            let idle = evaluate(seconds, threads: [])
+            XCTAssertEqual(idle.pulse.state, .idle)
+            XCTAssertEqual(idle.pulse.displayLanes.count, 1)
+            XCTAssertEqual(idle.pulse.msg, "IDLE: T3 Code")
+            XCTAssertEqual(idle.pulse.dots.first, 1)
+        }
+
+        var disabled = t3
+        disabled.isEnabled = false
+        let unrelated = EnrolledAgent(displayName: "T3 Code", processName: "T3 Helper (Renderer)")
+        let excluded = ExclusionPolicy(userExclusions: [UserExclusionEntry(processName: t3.processName)])
+        for (enrollments, processes, frozen, policy) in [
+            ([disabled, unrelated], samples, false, ExclusionPolicy()),
+            ([t3], [], false, ExclusionPolicy()),
+            ([t3], samples, true, ExclusionPolicy()),
+            ([t3], samples, false, excluded)
+        ] {
+            let result = radar.evaluate(enrolledAgents: enrollments, samples: processes, isSystemFrozen: frozen,
+                                        exclusionPolicy: policy, now: now) {
+                XCTAssertFalse($0)
+                return []
+            }
+            XCTAssertTrue(result.threads.isEmpty)
+        }
     }
 }

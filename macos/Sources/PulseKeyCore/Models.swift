@@ -99,6 +99,7 @@ public struct AgentLiveStatus: Identifiable, Equatable, Sendable {
     public let state: AgentState
     public let statusDetail: String
     public let lastActivityAt: Date
+    let activeProcessName: String?
 
     public var primaryPID: Int32? { matchingPIDs.first }
 
@@ -109,7 +110,8 @@ public struct AgentLiveStatus: Identifiable, Equatable, Sendable {
         totalCPUPercent: Double,
         state: AgentState,
         statusDetail: String,
-        lastActivityAt: Date = Date()
+        lastActivityAt: Date = Date(),
+        activeProcessName: String? = nil
     ) {
         self.id = agent.id
         self.agent = agent
@@ -119,6 +121,7 @@ public struct AgentLiveStatus: Identifiable, Equatable, Sendable {
         self.state = state
         self.statusDetail = statusDetail
         self.lastActivityAt = lastActivityAt
+        self.activeProcessName = activeProcessName
     }
 }
 
@@ -142,19 +145,32 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
     public var holdDurationMs: Int
     public var preferredPortPath: String?
     public var boundDeviceMAC: String?
+    public var audioBeepEnabled: Bool
 
     public init(
         brightness: Int = 80,
         rgbEnabled: Bool = true,
         holdDurationMs: Int = 1000,
         preferredPortPath: String? = nil,
-        boundDeviceMAC: String? = nil
+        boundDeviceMAC: String? = nil,
+        audioBeepEnabled: Bool = false
     ) {
         self.brightness = min(max(brightness, 10), 100)
         self.rgbEnabled = rgbEnabled
         self.holdDurationMs = min(max(holdDurationMs, 500), 2500)
         self.preferredPortPath = preferredPortPath
         self.boundDeviceMAC = boundDeviceMAC
+        self.audioBeepEnabled = audioBeepEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        brightness = try values.decode(Int.self, forKey: .brightness)
+        rgbEnabled = try values.decode(Bool.self, forKey: .rgbEnabled)
+        holdDurationMs = try values.decode(Int.self, forKey: .holdDurationMs)
+        preferredPortPath = try values.decodeIfPresent(String.self, forKey: .preferredPortPath)
+        boundDeviceMAC = try values.decodeIfPresent(String.self, forKey: .boundDeviceMAC)
+        audioBeepEnabled = try values.decodeIfPresent(Bool.self, forKey: .audioBeepEnabled) ?? false
     }
 }
 
