@@ -5,12 +5,17 @@ import XCTest
 private final class MockWindowActivator: WindowActivator, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var activatedPIDs: [Int32] = []
+    let acceptsActivation: Bool
+
+    init(acceptsActivation: Bool = true) {
+        self.acceptsActivation = acceptsActivation
+    }
 
     func activateApplication(for pid: Int32, samples: [ProcessSample]) -> Bool {
         lock.lock()
         activatedPIDs.append(pid)
         lock.unlock()
-        return true
+        return acceptsActivation
     }
 }
 
@@ -40,5 +45,25 @@ final class FocusJumpEngineTests: XCTestCase {
         XCTAssertEqual(result?.agent.displayName, "Waiter")
         XCTAssertEqual(result?.targetPID, 40)
         XCTAssertEqual(activator.activatedPIDs, [40])
+    }
+
+    func testSameStateUsesCPUThenRecencyAndSkipsMissingPID() {
+        let activator = MockWindowActivator(acceptsActivation: false)
+        let engine = FocusJumpEngine(activator: activator)
+        let now = Date()
+        func status(pid: Int32?, cpu: Double, age: TimeInterval) -> AgentLiveStatus {
+            let agent = EnrolledAgent(displayName: "Agent", processName: "agent")
+            return AgentLiveStatus(agent: agent, matchingPIDs: pid.map { [$0] } ?? [], matchingPGIDs: [],
+                                   totalCPUPercent: cpu, state: .running, statusDetail: "RUN",
+                                   lastActivityAt: now.addingTimeInterval(-age))
+        }
+        let statuses = [status(pid: nil, cpu: 90, age: 0), status(pid: 10, cpu: 15, age: 0),
+                        status(pid: 20, cpu: 20, age: 10), status(pid: 30, cpu: 20, age: 5)]
+
+        XCTAssertEqual(engine.prioritizedTargets(from: statuses).compactMap(\.primaryPID), [30, 20, 10])
+        let result = engine.jumpToTopPriority(statuses: statuses, samples: [])
+        XCTAssertEqual(result?.targetPID, 30)
+        XCTAssertEqual(result?.activated, false)
+        XCTAssertEqual(activator.activatedPIDs, [30])
     }
 }

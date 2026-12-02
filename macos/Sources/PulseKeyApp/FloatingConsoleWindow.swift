@@ -22,7 +22,7 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.backgroundColor = NSColor(ScopePalette.black)
+        panel.backgroundColor = NSColor(ScopePalette.chassis)
         panel.contentMinSize = NSSize(width: 380, height: 360)
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false

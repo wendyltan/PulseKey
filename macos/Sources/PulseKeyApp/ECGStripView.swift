@@ -1,6 +1,15 @@
 import PulseKeyCore
 import SwiftUI
 
+private enum CRTPalette {
+    static let graticule = Color(hex: "#28424A")
+    static let phosphor = Color(hex: "#87F4CF")
+    static let ink = Color(hex: "#E4EFEE")
+    static let muted = Color(hex: "#9DB3B8")
+    static let amber = Color(hex: "#F3BD75")
+    static let alarm = Color(hex: "#FF827F")
+}
+
 struct ECGStripView: View {
     let pulse: PulseMessage
     let laneAgentIDs: [UUID]
@@ -51,7 +60,7 @@ struct ECGStripView: View {
         .background(.black, in: shape)
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(activeGate == nil ? ScopePalette.edge : ScopePalette.alarm.opacity(0.65),
+            shape.strokeBorder(activeGate == nil ? CRTPalette.graticule : CRTPalette.alarm.opacity(0.65),
                                lineWidth: 1 / displayScale)
         }
         .animation(isVisible && !reduceMotion ? .easeInOut(duration: 0.20) : nil, value: lanes.count)
@@ -80,17 +89,17 @@ struct ECGStripView: View {
     private var header: some View {
         HStack(spacing: 7) {
             Image(systemName: activeGate == nil ? "waveform.path.ecg" : "lock.fill")
-                .foregroundStyle(activeGate == nil ? ScopePalette.phosphor : ScopePalette.alarm)
+                .foregroundStyle(activeGate == nil ? CRTPalette.phosphor : CRTPalette.alarm)
                 .accessibilityHidden(true)
             Text(activeGate == nil ? "TRIG" : "LOCK")
-                .foregroundStyle(activeGate == nil ? ScopePalette.phosphor : ScopePalette.alarm)
+                .foregroundStyle(activeGate == nil ? CRTPalette.phosphor : CRTPalette.alarm)
             Text(activeGate?.agent ?? pulse.agent)
-                .foregroundStyle(ScopePalette.ink)
+                .foregroundStyle(CRTPalette.ink)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if activeGate == nil {
                 Text(pulse.state.rawValue.uppercased())
-                    .foregroundStyle(ScopePalette.muted)
+                    .foregroundStyle(CRTPalette.muted)
                 Button { onFocusJump(laneAgentIDs.first) } label: {
                     Image(systemName: "scope")
                         .padding(.leading, 4)
@@ -98,12 +107,12 @@ struct ECGStripView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(ScopePalette.phosphor)
+                .foregroundStyle(CRTPalette.phosphor)
                 .help("切换到当前应用")
                 .accessibilityLabel("切换到当前应用")
             } else {
                 Text("按住 BOOT 签核")
-                    .foregroundStyle(ScopePalette.alarm)
+                    .foregroundStyle(CRTPalette.alarm)
             }
         }
         .font(ScopePalette.silk)
@@ -122,7 +131,7 @@ struct ECGStripView: View {
                 if lanes.count > 1 {
                     Text(lane.tag)
                         .font(ScopePalette.silk)
-                        .foregroundStyle(ScopePalette.ink)
+                        .foregroundStyle(CRTPalette.ink)
                 }
                 Spacer(minLength: 0)
                 if activeGate == nil {
@@ -131,7 +140,7 @@ struct ECGStripView: View {
                         .foregroundStyle(color)
                     Text("BPM")
                         .font(ScopePalette.silk)
-                        .foregroundStyle(ScopePalette.muted)
+                        .foregroundStyle(CRTPalette.muted)
                 }
             }
             Spacer(minLength: 0)
@@ -157,15 +166,15 @@ struct ECGStripView: View {
             if let activeGate {
                 Text(activeGate.command)
                     .lineLimit(2)
-                    .foregroundStyle(ScopePalette.alarm)
+                    .foregroundStyle(CRTPalette.alarm)
                     .help("\(activeGate.ruleID) · \(activeGate.command)")
                 Spacer(minLength: 2)
                 Button("拒绝") { onGateLocalDecision(.deny) }
-                    .buttonStyle(ScopeKeyStyle(active: true, tint: ScopePalette.alarm))
+                    .buttonStyle(ScopeKeyStyle(active: true, tint: CRTPalette.alarm))
             } else {
                 Text(pulse.msg)
                     .lineLimit(1)
-                    .foregroundStyle(ScopePalette.muted)
+                    .foregroundStyle(CRTPalette.muted)
                 Spacer(minLength: 4)
                 HStack(spacing: 4) {
                     ForEach(0..<6, id: \.self) { index in
@@ -187,17 +196,17 @@ struct ECGStripView: View {
     private func dotColor(for code: Int) -> Color {
         switch code {
         case 1: Color(hex: "#6BA9B0")
-        case 2: ScopePalette.phosphor
-        case 3: ScopePalette.amber
-        case 4: ScopePalette.alarm
-        default: ScopePalette.edge
+        case 2: CRTPalette.phosphor
+        case 3: CRTPalette.amber
+        case 4: CRTPalette.alarm
+        default: CRTPalette.graticule
         }
     }
 
     private var graticule: some View {
         Canvas { context, size in
             let rowHeight = size.height / CGFloat(lanes.count)
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: "#040D10")))
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
             for row in 0..<lanes.count {
                 let top = CGFloat(row) * rowHeight
                 let baseline = top + rowHeight * 68 / 104
@@ -237,9 +246,9 @@ struct ECGStripView: View {
                     scanlines.move(to: CGPoint(x: 0, y: y))
                     scanlines.addLine(to: CGPoint(x: size.width, y: y))
                 }
-                context.stroke(divisions, with: .color(ScopePalette.edge.opacity(0.64)), lineWidth: 0.65)
+                context.stroke(divisions, with: .color(CRTPalette.graticule.opacity(0.64)), lineWidth: 0.65)
                 context.stroke(crosshair, with: .color(Color(hex: "#518C83").opacity(0.63)), lineWidth: 0.65)
-                context.stroke(scanlines, with: .color(.black.opacity(0.37)), lineWidth: 0.65)
+                context.stroke(scanlines, with: .color(Color(hex: "#091316").opacity(0.68)), lineWidth: 0.65)
             }
         }
         .accessibilityHidden(true)

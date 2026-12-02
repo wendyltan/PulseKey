@@ -205,13 +205,12 @@ public final class PulseKeyStore {
         coordinator.updateHardwarePreferences { $0.audioBeepEnabled = enabled }
     }
 
-    func updateHeartbeatSoundPreset(_ preset: HeartbeatSoundPreset) {
-        coordinator.updateHardwarePreferences { $0.audioPreset = preset }
+    func updateWelcomeMessage(_ message: String) -> Bool {
+        coordinator.updateHardwarePreferences { $0.welcomeMessage = message }
     }
 
     func previewHeartbeatSound() {
-        let preset = coordinator.currentPreferences().hardware.audioPreset
-        coordinator.previewHeartbeatSound(preset: preset)
+        coordinator.previewHeartbeatSound()
     }
 
     public func updateHoldDurationMs(_ ms: Int) {

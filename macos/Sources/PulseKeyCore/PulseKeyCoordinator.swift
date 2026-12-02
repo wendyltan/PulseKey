@@ -97,6 +97,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private let refreshLock = NSLock()
     private let queue = DispatchQueue(label: "com.pulsekey.coordinator", qos: .userInitiated)
+    private let configSendLock = NSLock()
 
     private let preferencesStore: PreferencesStore
     private let portDiscovery: SerialPortDiscovery
@@ -192,29 +193,19 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     public func updatePreferences(_ mutate: (inout PulseKeyPreferences) -> Void) {
-        var sendConfig = false
-        var newHardware = HardwareConfig()
-
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences)
-        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled ||
-            oldHW.audioPreset != preferences.hardware.audioPreset
-        let snapshotPrefs = preferences
-        if oldHW.brightness != snapshotPrefs.hardware.brightness ||
-            oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
-            oldHW.holdDurationMs != snapshotPrefs.hardware.holdDurationMs {
-            sendConfig = true
-            newHardware = snapshotPrefs.hardware
-        }
+        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled
+        let sendConfig = hardwareConfigMessage(oldHW) != hardwareConfigMessage(preferences.hardware)
+        preferencesStore.save(preferences)
         lock.unlock()
 
         if audioChanged {
             syncHeartbeatAudio()
         }
-        preferencesStore.save(snapshotPrefs)
         if sendConfig {
-            sendHardwareConfig(newHardware)
+            sendHardwareConfig()
         }
         notifySnapshot()
         queue.async { [weak self] in
@@ -223,40 +214,36 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     /// Updates hardware-only settings (sliders/toggles) without a process scan.
-    public func updateHardwarePreferences(_ mutate: (inout HardwareConfig) -> Void) {
-        var sendConfig = false
-        var newHardware = HardwareConfig()
-
+    @discardableResult
+    public func updateHardwarePreferences(_ mutate: (inout HardwareConfig) -> Void) -> Bool {
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences.hardware)
-        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled ||
-            oldHW.audioPreset != preferences.hardware.audioPreset
-        let snapshotPrefs = preferences
-        if oldHW.brightness != snapshotPrefs.hardware.brightness ||
-            oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
-            oldHW.holdDurationMs != snapshotPrefs.hardware.holdDurationMs {
-            sendConfig = true
-            newHardware = snapshotPrefs.hardware
+        guard preferencesStore.save(preferences) else {
+            preferences.hardware = oldHW
+            lock.unlock()
+            return false
         }
+        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled
+        let sendConfig = hardwareConfigMessage(oldHW) != hardwareConfigMessage(preferences.hardware)
         lock.unlock()
 
         if audioChanged {
             syncHeartbeatAudio()
         }
-        preferencesStore.save(snapshotPrefs)
         if sendConfig {
-            sendHardwareConfig(newHardware)
+            sendHardwareConfig()
         }
         notifySnapshot()
+        return true
     }
 
-    /// Plays one tone without changing the saved preset or requiring an active heartbeat.
-    public func previewHeartbeatSound(preset: HeartbeatSoundPreset) {
+    /// Plays one monitor beep without requiring an active heartbeat.
+    public func previewHeartbeatSound() {
         queue.async { [weak self] in
             guard let self else { return }
             self.reconcileHeartbeatAudio()
-            self.makeHeartbeatAudioIfNeeded()?.preview(preset) { [queue = self.queue, weak self] id in
+            self.makeHeartbeatAudioIfNeeded()?.preview { [queue = self.queue, weak self] id in
                 queue.async { [weak self] in
                     self?.heartbeatAudio?.finishPreview(id)
                     self?.releaseQuietHeartbeatAudio()
@@ -450,10 +437,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             preferences.hardware.preferredPortPath = portPath
             handshakePingTask = pingWork
             lastEventNote = "Awaiting handshake \(URL(fileURLWithPath: portPath).lastPathComponent)"
-            let snapshotPrefs = preferences
+            preferencesStore.save(preferences)
             lock.unlock()
 
-            preferencesStore.save(snapshotPrefs)
             queue.asyncAfter(deadline: .now() + .milliseconds(pingDelayMs), execute: pingWork)
             notifySnapshot()
         } catch {
@@ -653,7 +639,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         lastFocusResult = result
         if let result {
-            lastEventNote = "Focused \(result.agent.displayName)"
+            lastEventNote = result.activated ? "Focus requested for \(result.agent.displayName)" :
+                "Could not focus \(result.agent.displayName)"
         }
         lock.unlock()
         notifySnapshot()
@@ -916,13 +903,12 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             } else {
                 lastEventNote = "Handshake ok (\(hello.fw))"
             }
-            let prefsSnapshot = preferences
+            preferencesStore.save(preferences)
             updatePulseTimerLocked()
             lock.unlock()
 
             pingTask?.cancel()
-            preferencesStore.save(prefsSnapshot)
-            sendHardwareConfig(prefsSnapshot.hardware)
+            sendHardwareConfig()
             refreshProcessesAndTelemetry()
 
         case .button(let btn):
@@ -1104,13 +1090,11 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     private func reconcileHeartbeatAudio() {
-        let (rhythm, preset) = lock.withLock {
-            let hardware = preferences.hardware
-            let rhythm = HeartbeatRhythm(enabled: sampleTimer != nil && hardware.audioBeepEnabled, pulse: latestPulse)
-            return (rhythm, hardware.audioPreset)
+        let rhythm = lock.withLock {
+            HeartbeatRhythm(enabled: sampleTimer != nil && preferences.hardware.audioBeepEnabled, pulse: latestPulse)
         }
         if rhythm != nil { _ = makeHeartbeatAudioIfNeeded() }
-        heartbeatAudio?.update(rhythm, preset: preset)
+        heartbeatAudio?.update(rhythm)
         releaseQuietHeartbeatAudio()
     }
 
@@ -1130,13 +1114,20 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         if heartbeatAudio?.needsAudio == false { heartbeatAudio = nil }
     }
 
-    private func sendHardwareConfig(_ hw: HardwareConfig) {
-        lock.lock()
-        let ready = (connection?.isOpen == true) && hasCompletedHandshake
-        lock.unlock()
+    private func hardwareConfigMessage(_ hardware: HardwareConfig) -> ConfigMessage {
+        ConfigMessage(brightness: hardware.brightness, rgb: hardware.rgbEnabled, holdMs: hardware.holdDurationMs,
+                      welcome: hardware.welcomeMessage)
+    }
 
-        guard ready else { return }
-        sendMessage(.config(ConfigMessage(brightness: hw.brightness, rgb: hw.rgbEnabled, holdMs: hw.holdDurationMs)))
+    private func sendHardwareConfig() {
+        // Read the current preferences in send order so a delayed handshake cannot replay an older welcome.
+        configSendLock.withLock {
+            let (conn, config) = lock.withLock {
+                (hasCompletedHandshake ? connection : nil, hardwareConfigMessage(preferences.hardware))
+            }
+            guard let conn, conn.isOpen, let data = try? ProtocolCodec.encodeLine(.config(config)) else { return }
+            send(data, over: conn)
+        }
     }
 
     private func sendMessage(_ message: HostToDeviceMessage) {

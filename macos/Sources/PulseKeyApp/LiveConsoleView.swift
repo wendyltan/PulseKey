@@ -45,7 +45,7 @@ struct LiveConsoleView: View {
                     }
                     Image(systemName: "arrow.up.right")
                         .font(ScopePalette.silk)
-                        .foregroundStyle(ScopePalette.phosphor)
+                        .foregroundStyle(ScopePalette.amber)
                         .accessibilityHidden(true)
                 }
 
@@ -66,10 +66,7 @@ struct LiveConsoleView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ScopePalette.panel)
-            .overlay(alignment: .leading) {
-                Rectangle().fill(Color(hex: card.color).opacity(0.55)).frame(width: 1)
-            }
+            .background(ScopePalette.panel, in: RoundedRectangle(cornerRadius: 5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -78,7 +75,8 @@ struct LiveConsoleView: View {
 
     private func statusColor(_ status: LiveConsoleOperation.Status) -> Color {
         switch status {
-        case .running, .completed: ScopePalette.phosphor
+        case .running: ScopePalette.amber
+        case .completed: ScopePalette.muted
         case .failed: ScopePalette.alarm
         case .waiting: ScopePalette.amber
         case .unknown: ScopePalette.muted

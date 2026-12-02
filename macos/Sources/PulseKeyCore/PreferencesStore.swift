@@ -24,13 +24,18 @@ public final class PreferencesStore: Sendable {
         return decoded
     }
 
-    public func save(_ preferences: PulseKeyPreferences) {
+    @discardableResult
+    public func save(_ preferences: PulseKeyPreferences) -> Bool {
         let dir = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(preferences) {
-            try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try encoder.encode(preferences)
+            try data.write(to: fileURL, options: .atomic)
+            return true
+        } catch {
+            return false
         }
     }
 }

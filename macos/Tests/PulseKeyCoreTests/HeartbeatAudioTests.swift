@@ -3,17 +3,17 @@ import XCTest
 @testable import PulseKeyCore
 
 final class HeartbeatAudioTests: XCTestCase {
-    func testLegacyPreferencesKeepEnrollmentAndDefaultToMutedRetroClick() throws {
+    func testLegacyPreferencesKeepEnrollmentAndUseMonitorBeep() throws {
         let agent = EnrolledAgent(displayName: "Codex", processName: "codex")
         let preferences = PulseKeyPreferences(enrolledAgents: [agent],
-                                              hardware: HardwareConfig(brightness: 57, audioBeepEnabled: true,
-                                                                       audioPreset: .icuBeep))
+                                              hardware: HardwareConfig(brightness: 57, audioBeepEnabled: true))
         let encoded = try JSONEncoder().encode(preferences)
         XCTAssertEqual(try JSONDecoder().decode(PulseKeyPreferences.self, from: encoded), preferences)
 
         var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         var hardware = try XCTUnwrap(legacy["hardware"] as? [String: Any])
-        hardware.removeValue(forKey: "audioPreset")
+        hardware["audioPreset"] = "retroClick"
+        hardware.removeValue(forKey: "welcomeMessage")
         legacy["hardware"] = hardware
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pk-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -24,25 +24,19 @@ final class HeartbeatAudioTests: XCTestCase {
         XCTAssertEqual(decoded.enrolledAgents, [agent])
         XCTAssertEqual(decoded.hardware.brightness, 57)
         XCTAssertTrue(decoded.hardware.audioBeepEnabled)
-        XCTAssertEqual(decoded.hardware.audioPreset, .retroClick)
+        XCTAssertEqual(decoded.hardware.audioPreset, .icuBeep)
 
         hardware.removeValue(forKey: "audioBeepEnabled")
+        hardware.removeValue(forKey: "audioPreset")
         legacy["hardware"] = hardware
         try JSONSerialization.data(withJSONObject: legacy).write(to: store.fileURL)
         XCTAssertFalse(store.load().hardware.audioBeepEnabled)
+        XCTAssertEqual(store.load().hardware.audioPreset, .icuBeep)
         XCTAssertFalse(PulseKeyPreferences.default.hardware.audioBeepEnabled)
     }
 
-    func testRetroClickIsShortAndDamped() {
-        let tone = HeartbeatTone(preset: .retroClick)
-        let samples = assertCleanTone(tone, duration: 0.014, frequency: 420)
-        let earlyPeak = samples[0..<samples.count / 3].map(abs).max() ?? 0
-        let latePeak = samples.suffix(samples.count / 3).map(abs).max() ?? 0
-        XCTAssertLessThan(latePeak, earlyPeak * 0.25)
-    }
-
     func testICUBeepHasASustainedCenterAndSmoothFades() {
-        let tone = HeartbeatTone(preset: .icuBeep)
+        let tone = HeartbeatTone()
         let samples = assertCleanTone(tone, duration: 0.036, frequency: 780)
         let firstMillisecond = samples.prefix(48).map(abs).max() ?? 0
         let center = samples[samples.count / 3..<samples.count * 2 / 3].map(abs).max() ?? 0
@@ -114,24 +108,24 @@ final class HeartbeatAudioTests: XCTestCase {
         let engine = makeEngine(output)
         let start = futureClockTick()
         let idle = PulseMessage(agent: "-", state: .idle, bpm: 60, amp: 0.1, color: "#00E5FF", dots: [], msg: "")
-        engine.update(HeartbeatRhythm(enabled: false, pulse: idle), preset: .retroClick, at: start)
+        engine.update(HeartbeatRhythm(enabled: false, pulse: idle), at: start)
         XCTAssertFalse(engine.needsAudio)
-        XCTAssertEqual(output.prepared, [])
+        XCTAssertEqual(output.prepareCount, 0)
 
         let completed = LockedPreviewID()
-        engine.preview(.icuBeep, at: start) { completed.set($0) }
+        engine.preview(at: start) { completed.set($0) }
         XCTAssertTrue(engine.needsAudio)
-        XCTAssertEqual(output.played, [.icuBeep])
+        XCTAssertEqual(output.playCount, 1)
         engine.tick(at: start + .milliseconds(40))
-        XCTAssertEqual(output.played, [.icuBeep])
+        XCTAssertEqual(output.playCount, 1)
         try XCTUnwrap(output.completion)()
         engine.finishPreview(try XCTUnwrap(completed.get()))
         XCTAssertFalse(engine.needsAudio)
         engine.tick(at: start + .seconds(1))
-        XCTAssertEqual(output.played, [.icuBeep])
+        XCTAssertEqual(output.playCount, 1)
     }
 
-    func testActiveRhythmPrewarmsNewPresetAndSkipsPeaksDuringPreview() throws {
+    func testActiveRhythmPreparesOnceAndSkipsPeaksDuringPreview() throws {
         let output = RecordingHeartbeatOutput()
         let engine = makeEngine(output)
         let start = futureClockTick()
@@ -140,29 +134,29 @@ final class HeartbeatAudioTests: XCTestCase {
                                  color: "#00E5FF", dots: [], msg: "")
         let rhythm = try XCTUnwrap(HeartbeatRhythm(enabled: true, pulse: pulse))
         let peak = start + .milliseconds(rhythm.millisecondsToNextPeak(at: clock))
-        engine.update(rhythm, preset: .retroClick, at: start)
-        engine.update(rhythm, preset: .icuBeep, at: start)
+        engine.update(rhythm, at: start)
+        engine.update(rhythm, at: start)
         engine.tick(at: peak - .milliseconds(1))
-        XCTAssertEqual(output.prepared, [.retroClick, .icuBeep])
-        XCTAssertEqual(output.played, [])
+        XCTAssertEqual(output.prepareCount, 1)
+        XCTAssertEqual(output.playCount, 0)
         engine.tick(at: peak)
-        XCTAssertEqual(output.played, [.icuBeep])
+        XCTAssertEqual(output.playCount, 1)
         let nextPeak = peak + .milliseconds(500)
         let completed = LockedPreviewID()
-        engine.preview(.retroClick, at: nextPeak - .milliseconds(1)) { completed.set($0) }
+        engine.preview(at: nextPeak - .milliseconds(1)) { completed.set($0) }
         engine.tick(at: nextPeak)
-        XCTAssertEqual(output.played, [.icuBeep, .retroClick])
+        XCTAssertEqual(output.playCount, 2)
         try XCTUnwrap(output.completion)()
         engine.finishPreview(try XCTUnwrap(completed.get()))
         engine.tick(at: nextPeak + .milliseconds(500))
-        XCTAssertEqual(output.played, [.icuBeep, .retroClick, .icuBeep])
+        XCTAssertEqual(output.playCount, 3)
 
         let lastPeak = nextPeak + .milliseconds(1_000)
-        engine.preview(.retroClick, at: lastPeak - .milliseconds(1)) { completed.set($0) }
-        engine.update(HeartbeatRhythm(enabled: false, pulse: pulse), preset: .icuBeep, at: lastPeak)
+        engine.preview(at: lastPeak - .milliseconds(1)) { completed.set($0) }
+        engine.update(HeartbeatRhythm(enabled: false, pulse: pulse), at: lastPeak)
         engine.tick(at: lastPeak)
         XCTAssertTrue(engine.needsAudio)
-        XCTAssertEqual(output.played, [.icuBeep, .retroClick, .icuBeep, .retroClick])
+        XCTAssertEqual(output.playCount, 4)
         try XCTUnwrap(output.completion)()
         engine.finishPreview(try XCTUnwrap(completed.get()))
         XCTAssertFalse(engine.needsAudio)
@@ -173,10 +167,10 @@ final class HeartbeatAudioTests: XCTestCase {
         let engine = makeEngine(output)
         let start = futureClockTick()
         output.canPlay = false
-        engine.preview(.icuBeep, at: start) { _ in }
+        engine.preview(at: start) { _ in }
         XCTAssertFalse(engine.needsAudio)
         output.canPlay = true
-        engine.preview(.retroClick, at: start) { _ in }
+        engine.preview(at: start) { _ in }
         engine.tick(at: start + .seconds(2))
         XCTAssertFalse(engine.needsAudio)
         XCTAssertEqual(output.cancelCount, 1)
@@ -192,19 +186,19 @@ final class HeartbeatAudioTests: XCTestCase {
 }
 
 private final class RecordingHeartbeatOutput: HeartbeatAudioPlayback {
-    var prepared: [HeartbeatSoundPreset] = []
-    var played: [HeartbeatSoundPreset] = []
+    var prepareCount = 0
+    var playCount = 0
     var completion: (@Sendable () -> Void)?
     var canPlay = true
     var cancelCount = 0
 
-    func prepare(_ preset: HeartbeatSoundPreset) {
-        prepared.append(preset)
+    func prepare() {
+        prepareCount += 1
     }
 
-    func play(_ preset: HeartbeatSoundPreset, onPlayedBack: (@Sendable () -> Void)?) -> Bool {
+    func play(onPlayedBack: (@Sendable () -> Void)?) -> Bool {
         guard canPlay else { return false }
-        played.append(preset)
+        playCount += 1
         completion = onPlayedBack
         return true
     }

@@ -142,26 +142,26 @@ public struct UserExclusionEntry: Identifiable, Codable, Hashable, Sendable {
 
 /// Heartbeat sound preset for optional Mac audio feedback.
 public enum HeartbeatSoundPreset: String, CaseIterable, Codable, Equatable, Sendable {
-    case retroClick
     case icuBeep
-
-    public var displayName: String {
-        switch self {
-        case .retroClick: return "复古哒声"
-        case .icuBeep: return "监护哔声"
-        }
-    }
 }
 
 /// Hardware configuration and host-local heartbeat audio preferences.
 public struct HardwareConfig: Codable, Equatable, Sendable {
+    public static let defaultWelcomeMessage = "Hello Wendy, Welcome back"
+
     public var brightness: Int
     public var rgbEnabled: Bool
     public var holdDurationMs: Int
     public var preferredPortPath: String?
     public var boundDeviceMAC: String?
     public var audioBeepEnabled: Bool
-    public var audioPreset: HeartbeatSoundPreset
+    // Legacy preferences may contain "retroClick". Always use and persist the single supported tone.
+    public let audioPreset: HeartbeatSoundPreset = .icuBeep
+    public var welcomeMessage: String {
+        didSet {
+            welcomeMessage = ProtocolSanitizer.truncateASCII(welcomeMessage, maxChars: 48)
+        }
+    }
 
     public init(
         brightness: Int = 80,
@@ -170,7 +170,7 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
         preferredPortPath: String? = nil,
         boundDeviceMAC: String? = nil,
         audioBeepEnabled: Bool = false,
-        audioPreset: HeartbeatSoundPreset = .retroClick
+        welcomeMessage: String = Self.defaultWelcomeMessage
     ) {
         self.brightness = min(max(brightness, 10), 100)
         self.rgbEnabled = rgbEnabled
@@ -178,7 +178,7 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
         self.preferredPortPath = preferredPortPath
         self.boundDeviceMAC = boundDeviceMAC
         self.audioBeepEnabled = audioBeepEnabled
-        self.audioPreset = audioPreset
+        self.welcomeMessage = ProtocolSanitizer.truncateASCII(welcomeMessage, maxChars: 48)
     }
 
     public init(from decoder: Decoder) throws {
@@ -189,7 +189,8 @@ public struct HardwareConfig: Codable, Equatable, Sendable {
         preferredPortPath = try values.decodeIfPresent(String.self, forKey: .preferredPortPath)
         boundDeviceMAC = try values.decodeIfPresent(String.self, forKey: .boundDeviceMAC)
         audioBeepEnabled = try values.decodeIfPresent(Bool.self, forKey: .audioBeepEnabled) ?? false
-        audioPreset = try values.decodeIfPresent(HeartbeatSoundPreset.self, forKey: .audioPreset) ?? .retroClick
+        let welcome = try values.decodeIfPresent(String.self, forKey: .welcomeMessage) ?? Self.defaultWelcomeMessage
+        welcomeMessage = ProtocolSanitizer.truncateASCII(welcome, maxChars: 48)
     }
 }
 

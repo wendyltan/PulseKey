@@ -66,6 +66,42 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(str.hasSuffix("\n"))
     }
 
+    func testHardwareWelcomeDefaultsForLegacyPreferencesAndPreservesAnEmptyMessage() throws {
+        let expected = "Hello Wendy, Welcome back"
+        XCTAssertEqual(HardwareConfig().welcomeMessage, expected)
+        let legacy = #"{"brightness":76,"rgbEnabled":true,"holdDurationMs":1200}"#
+        let decoded = try JSONDecoder().decode(HardwareConfig.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.brightness, 76)
+        XCTAssertEqual(decoded.welcomeMessage, expected)
+
+        var hardware = HardwareConfig(welcomeMessage: "Hello温蒂\n!")
+        XCTAssertEqual(hardware.welcomeMessage, "Hello   !")
+        hardware.welcomeMessage = String(repeating: "W", count: 60)
+        XCTAssertEqual(hardware.welcomeMessage, String(repeating: "W", count: 48))
+        hardware.welcomeMessage = ""
+        let encoded = try JSONEncoder().encode(hardware)
+        XCTAssertEqual(try JSONDecoder().decode(HardwareConfig.self, from: encoded).welcomeMessage, "")
+    }
+
+    func testConfigWelcomeRoundTripsAndStaysWithinWireLimit() throws {
+        let welcome = String(repeating: "\"\\", count: 23) + "温\n"
+        let config = ConfigMessage(brightness: 80, rgb: true, holdMs: 1_000, welcome: welcome + "dropped")
+        let expected = String(repeating: "\"\\", count: 23) + "  "
+        let line = try ProtocolCodec.encodeLine(.config(config))
+        XCTAssertEqual(config.welcome, expected)
+        XCTAssertLessThan(line.count, 170)
+        XCTAssertEqual(try XCTSerialization(line)["welcome"] as? String, expected)
+        XCTAssertEqual(try JSONDecoder().decode(ConfigMessage.self, from: line), config)
+
+        let legacy = #"{"t":"cfg","v":1,"brightness":80,"rgb":true,"hold_ms":1000}"#
+        let decoded = try JSONDecoder().decode(ConfigMessage.self, from: Data(legacy.utf8))
+        XCTAssertNil(decoded.welcome)
+        XCTAssertNil(try XCTSerialization(ProtocolCodec.encodeLine(.config(decoded)))["welcome"])
+        let empty = ConfigMessage(brightness: 80, rgb: true, holdMs: 1_000, welcome: "")
+        let emptyLine = try ProtocolCodec.encodeLine(.config(empty))
+        XCTAssertEqual(try XCTSerialization(emptyLine)["welcome"] as? String, "")
+    }
+
     func testDecodeDeviceMessagesIgnoresUnknownFields() throws {
         let helloLine = #"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0","future_field":123}"#
         let hello = try ProtocolCodec.decodeDeviceLine(helloLine)

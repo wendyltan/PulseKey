@@ -443,6 +443,9 @@ final class CoordinatorAndSocketTests: XCTestCase {
         XCTAssertEqual(coordinator.snapshot().connectionStatus, .offline)
         XCTAssertFalse(fakeConn.sentLines.contains(where: { $0.contains("\"t\":\"cfg\"") }))
         XCTAssertFalse(fakeConn.sentLines.contains(where: { $0.contains("\"t\":\"pulse\"") }))
+        XCTAssertTrue(coordinator.updateHardwarePreferences { $0.welcomeMessage = "Bench ready" })
+        XCTAssertEqual(prefsStore.load().hardware.welcomeMessage, "Bench ready")
+        XCTAssertFalse(fakeConn.sentLines.contains(where: { $0.contains("\"t\":\"cfg\"") }))
 
         // Gate request before `hello` must be treated as hardwareOffline.
         let client = GateSocketClient(socketPath: socketPath)
@@ -469,7 +472,22 @@ final class CoordinatorAndSocketTests: XCTestCase {
         let secondConn = try XCTUnwrap(connFactory.lastConnection)
         secondConn.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#)
         XCTAssertEqual(coordinator.snapshot().connectionStatus, .connected)
-        XCTAssertTrue(secondConn.sentLines.contains(where: { $0.contains("\"t\":\"cfg\"") }))
+        let handshakeConfig = try XCTUnwrap(secondConn.sentLines.first { $0.contains("\"t\":\"cfg\"") })
+        XCTAssertEqual(try JSONDecoder().decode(ConfigMessage.self, from: Data(handshakeConfig.utf8)).welcome,
+                       "Bench ready")
+
+        XCTAssertTrue(coordinator.updateHardwarePreferences { $0.welcomeMessage = "" })
+        let savedConfig = try XCTUnwrap(secondConn.sentLines.last { $0.contains("\"t\":\"cfg\"") })
+        XCTAssertEqual(try JSONDecoder().decode(ConfigMessage.self, from: Data(savedConfig.utf8)).welcome, "")
+        XCTAssertEqual(prefsStore.load().hardware.welcomeMessage, "")
+
+        // A failed local save must not send a welcome the Mac cannot restore.
+        try FileManager.default.removeItem(at: prefsStore.fileURL)
+        try FileManager.default.createDirectory(at: prefsStore.fileURL, withIntermediateDirectories: false)
+        let configCount = secondConn.sentLines.filter { $0.contains("\"t\":\"cfg\"") }.count
+        XCTAssertFalse(coordinator.updateHardwarePreferences { $0.welcomeMessage = "Not saved" })
+        XCTAssertEqual(coordinator.currentPreferences().hardware.welcomeMessage, "")
+        XCTAssertEqual(secondConn.sentLines.filter { $0.contains("\"t\":\"cfg\"") }.count, configCount)
     }
 
     func testManualDisconnectSuppressesAutoReconnectAndHardwareSlidersSkipProcessSampling() throws {

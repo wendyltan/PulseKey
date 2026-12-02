@@ -48,6 +48,8 @@ struct ProcessPickerPopover: View {
                     }
                 }
                 .frame(height: min(CGFloat(candidates.count) * 41, 252))
+                .padding(3)
+                .scopeWell(cornerRadius: 7)
             }
         }
         .modifier(ScopeChassis())
@@ -82,11 +84,11 @@ struct ProcessPickerPopover: View {
                         .font(ScopePalette.silk)
                         .foregroundStyle(ScopePalette.muted)
                 }
-                Image(systemName: "plus").foregroundStyle(ScopePalette.phosphor).accessibilityHidden(true)
+                Image(systemName: "plus").foregroundStyle(ScopePalette.amber).accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
             .frame(height: 40)
-            .background(ScopePalette.panel)
+            .background(ScopePalette.panel, in: RoundedRectangle(cornerRadius: 4))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 
 public protocol WindowActivator: Sendable {
+    /// Returns whether activation was accepted or queued by the implementation.
     @discardableResult
     func activateApplication(for pid: Int32, samples: [ProcessSample]) -> Bool
 }
@@ -11,7 +12,7 @@ public struct MacOSWindowActivator: WindowActivator {
 
     @discardableResult
     public func activateApplication(for pid: Int32, samples: [ProcessSample]) -> Bool {
-        let byPID = Dictionary(uniqueKeysWithValues: samples.map { ($0.pid, $0) })
+        let byPID = Dictionary(samples.map { ($0.pid, $0.ppid) }, uniquingKeysWith: { first, _ in first })
         var cursorPID: Int32? = pid
         var visited = Set<Int32>()
 
@@ -20,15 +21,47 @@ public struct MacOSWindowActivator: WindowActivator {
             visited.insert(current)
             if let app = NSRunningApplication(processIdentifier: current),
                app.activationPolicy == .regular {
-                return app.activate(options: [.activateAllWindows])
+                return requestActivation(of: app)
             }
-            cursorPID = byPID[current]?.ppid
+            cursorPID = byPID[current]
         }
 
         if let directApp = NSRunningApplication(processIdentifier: pid) {
-            return directApp.activate(options: [.activateAllWindows])
+            return requestActivation(of: directApp)
         }
         return false
+    }
+
+    private func requestActivation(of app: NSRunningApplication) -> Bool {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { activate(app) }
+        }
+        // The physical BOOT event comes from the serial reader.
+        DispatchQueue.main.async { _ = activate(app) }
+        return true
+    }
+
+    @MainActor
+    private func activate(_ app: NSRunningApplication) -> Bool {
+        guard !app.isTerminated else { return false }
+        NSApp?.yieldActivation(to: app)
+        guard let bundleURL = app.bundleURL else {
+            return app.activate(options: [.activateAllWindows])
+        }
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.createsNewApplicationInstance = false
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.addsToRecentItems = false
+        configuration.promptsUserIfNeeded = false
+        // Reopen the running application so it can restore a minimized window.
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration) { _, error in
+            if error != nil {
+                DispatchQueue.main.async { _ = app.activate(options: [.activateAllWindows]) }
+            }
+        }
+        return true
     }
 }
 
