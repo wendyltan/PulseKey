@@ -273,14 +273,19 @@ public enum ProtocolCodec {
             jsonData = try encoder.encode(msg)
         case .gate(var msg):
             var candidate = try encoder.encode(msg)
-            if candidate.count + 1 > PulseKeyProtocol.maxLineBytes {
-                let overhead = candidate.count - msg.cmd.utf8.count + 16
-                let allowedCmdBytes = max(16, PulseKeyProtocol.maxLineBytes - overhead - 1)
+            var maxCmdBytes = msg.cmd.utf8.count
+            while candidate.count + 1 > PulseKeyProtocol.maxLineBytes && !msg.cmd.isEmpty {
+                let excess = candidate.count + 1 - PulseKeyProtocol.maxLineBytes
+                if maxCmdBytes <= excess {
+                    maxCmdBytes = maxCmdBytes / 2
+                } else {
+                    maxCmdBytes = maxCmdBytes - max(1, (excess + 1) / 2)
+                }
                 msg = GateMessage(
                     id: msg.id,
                     agent: msg.agent,
                     rule: msg.rule,
-                    cmd: ProtocolSanitizer.truncateUTF8Bytes(msg.cmd, maxBytes: allowedCmdBytes),
+                    cmd: ProtocolSanitizer.truncateUTF8Bytes(msg.cmd, maxBytes: maxCmdBytes),
                     timeoutMs: msg.timeout_ms,
                     v: msg.v
                 )

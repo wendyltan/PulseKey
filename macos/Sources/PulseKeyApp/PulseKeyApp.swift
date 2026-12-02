@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import PulseKeyCore
 import SwiftUI
 
@@ -42,6 +43,7 @@ struct PulseKeyMenuBarApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Darwin.signal(SIGPIPE, SIG_IGN)
         NSApp.setActivationPolicy(.accessory)
     }
 }

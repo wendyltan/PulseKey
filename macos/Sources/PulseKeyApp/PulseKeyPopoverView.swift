@@ -465,7 +465,7 @@ private struct HardwareTabView: View {
                 }
                 .controlSize(.small)
 
-                if store.connectionStatus == .connected || store.connectionStatus == .gatePending {
+                if store.connectedPortPath != nil {
                     Button("断开") {
                         store.disconnectPort()
                     }

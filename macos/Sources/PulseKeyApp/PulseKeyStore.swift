@@ -174,7 +174,7 @@ public final class PulseKeyStore {
     // MARK: - Hardware & Actions
 
     public func refreshPorts() {
-        coordinator.refreshPortsAndAutoConnect()
+        coordinator.refreshPortsAndAutoConnect(clearManualSuppression: true)
     }
 
     public func connectPort(_ path: String) {
@@ -186,15 +186,15 @@ public final class PulseKeyStore {
     }
 
     public func updateBrightness(_ value: Int) {
-        coordinator.updatePreferences { $0.hardware.brightness = value }
+        coordinator.updateHardwarePreferences { $0.brightness = value }
     }
 
     public func updateRGBEnabled(_ enabled: Bool) {
-        coordinator.updatePreferences { $0.hardware.rgbEnabled = enabled }
+        coordinator.updateHardwarePreferences { $0.rgbEnabled = enabled }
     }
 
     public func updateHoldDurationMs(_ ms: Int) {
-        coordinator.updatePreferences { $0.hardware.holdDurationMs = ms }
+        coordinator.updateHardwarePreferences { $0.holdDurationMs = ms }
     }
 
     public func triggerFocusJump() {

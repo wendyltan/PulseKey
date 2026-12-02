@@ -108,4 +108,71 @@ final class FreezeAndExclusionTests: XCTestCase {
         XCTAssertEqual(sender.recordedSignals.last?.pgid, 200)
         XCTAssertEqual(sender.recordedSignals.last?.signal, SIGCONT)
     }
+
+    func testSharedPGIDWithProtectedOrExcludedProcessSkipsEntirePGID() {
+        let sender = MockSignalSender()
+        let controller = FreezeController(signalSender: sender, selfPGID: 9000)
+
+        let enrolledCodex = EnrolledAgent(displayName: "Codex", processName: "codex", isEnabled: true)
+        let samples = [
+            // Shares PGID 400 with Finder (system protected) -> must skip entire PGID 400!
+            ProcessSample(pid: 402, pgid: 400, ppid: 401, name: "codex", cpuPercent: 15),
+            ProcessSample(pid: 401, pgid: 400, ppid: 1, name: "Finder", bundleIdentifier: "com.apple.finder"),
+            // Shares PGID 500 with user-excluded tool -> must skip entire PGID 500!
+            ProcessSample(pid: 502, pgid: 500, ppid: 501, name: "codex", cpuPercent: 12),
+            ProcessSample(pid: 501, pgid: 500, ppid: 1, name: "UserExcludedHelper"),
+            // Isolated PGID 600 -> safe to freeze.
+            ProcessSample(pid: 601, pgid: 600, ppid: 1, name: "codex", cpuPercent: 20)
+        ]
+
+        let policy = ExclusionPolicy(
+            userExclusions: [UserExclusionEntry(processName: "UserExcludedHelper")],
+            currentPID: 9000
+        )
+
+        let result = controller.freezeOnUnplug(
+            enrolledAgents: [enrolledCodex],
+            samples: samples,
+            exclusionPolicy: policy,
+            deviceMAC: "48:CA:43:A4:CB:D0"
+        )
+
+        XCTAssertEqual(result.affectedPGIDs, [600])
+        XCTAssertEqual(result.skippedProtectedCount, 2)
+        XCTAssertEqual(sender.recordedSignals.map(\.pgid), [600])
+        XCTAssertEqual(sender.recordedSignals.map(\.signal), [SIGSTOP])
+    }
+
+    func testResumeSkipsRecycledPGIDWhenLiveProcessDoesNotMatch() {
+        let sender = MockSignalSender()
+        let controller = FreezeController(signalSender: sender, selfPGID: 9000)
+        let enrolledCodex = EnrolledAgent(displayName: "Codex", processName: "codex", isEnabled: true)
+
+        let freezeSamples = [
+            ProcessSample(pid: 777, pgid: 770, ppid: 1, name: "codex", cpuPercent: 20)
+        ]
+        let freezeRes = controller.freezeOnUnplug(
+            enrolledAgents: [enrolledCodex],
+            samples: freezeSamples,
+            exclusionPolicy: ExclusionPolicy(currentPID: 9000),
+            deviceMAC: "48:CA:43:A4:CB:D0"
+        )
+        XCTAssertEqual(freezeRes.affectedPGIDs, [770])
+
+        // Simulate OS recycling PGID 770 to a completely unrelated running process.
+        let recycledSamples = [
+            ProcessSample(pid: 888, pgid: 770, ppid: 1, name: "unrelated-daemon", isStopped: false)
+        ]
+        let resumeRes = controller.resumeOnVerifiedReconnect(
+            incomingMAC: "48:CA:43:A4:CB:D0",
+            boundMAC: "48:CA:43:A4:CB:D0",
+            samples: recycledSamples
+        )
+        XCTAssertEqual(resumeRes?.affectedPGIDs, [])
+        XCTAssertEqual(resumeRes?.skippedProtectedCount, 1)
+        XCTAssertFalse(controller.isFrozen)
+        // Only SIGSTOP was ever sent; SIGCONT was NOT sent to recycled PGID 770.
+        XCTAssertEqual(sender.recordedSignals.count, 1)
+        XCTAssertEqual(sender.recordedSignals.first?.signal, SIGSTOP)
+    }
 }

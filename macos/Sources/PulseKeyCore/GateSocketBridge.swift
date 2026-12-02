@@ -15,7 +15,8 @@ public struct GateBridgeRequest: Codable, Equatable, Sendable {
         cwd: String = FileManager.default.currentDirectoryPath,
         timeoutMs: Int = 30_000
     ) {
-        self.id = id
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = trimmedID.isEmpty ? "req_\(UUID().uuidString.prefix(8))" : trimmedID
         self.agent = agent
         self.command = command
         self.cwd = cwd
@@ -210,10 +211,11 @@ public final class GateSocketServer: @unchecked Sendable {
                 return
             }
 
-            // Ensure client socket uses blocking I/O for clean line read/write.
+            // Ensure client socket uses blocking I/O, ignores SIGPIPE, and enforces read/write timeouts.
             var clientFlags = Darwin.fcntl(clientFD, F_GETFL, 0)
             clientFlags &= ~O_NONBLOCK
             _ = Darwin.fcntl(clientFD, F_SETFL, clientFlags)
+            GateSocketOptions.configure(fd: clientFD, receiveTimeoutMs: 2_000, sendTimeoutMs: 2_000)
 
             acceptQueue.async { [weak self] in
                 self?.serveClient(fd: clientFD)
@@ -228,7 +230,7 @@ public final class GateSocketServer: @unchecked Sendable {
         }
 
         let decoder = JSONDecoder()
-        guard let request = try? decoder.decode(GateBridgeRequest.self, from: lineData) else {
+        guard let decoded = try? decoder.decode(GateBridgeRequest.self, from: lineData) else {
             let invalid = GateBridgeResponse(
                 id: "unknown",
                 outcome: .deny,
@@ -238,6 +240,17 @@ public final class GateSocketServer: @unchecked Sendable {
             Darwin.close(fd)
             return
         }
+
+        let trimmedID = decoded.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = trimmedID.isEmpty
+            ? GateBridgeRequest(
+                id: "req_\(UUID().uuidString.prefix(8))",
+                agent: decoded.agent,
+                command: decoded.command,
+                cwd: decoded.cwd,
+                timeoutMs: decoded.timeoutMs
+            )
+            : decoded
 
         handler(request) { response in
             self.writeResponse(response, to: fd)
@@ -301,6 +314,9 @@ public struct GateSocketClient: Sendable {
         }
         defer { Darwin.close(fd) }
 
+        let rcvTimeoutMs = max(5_000, request.timeoutMs + 5_000)
+        GateSocketOptions.configure(fd: fd, receiveTimeoutMs: rcvTimeoutMs, sendTimeoutMs: 2_000)
+
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
@@ -362,5 +378,44 @@ public struct GateSocketClient: Sendable {
             throw GateSocketError.ioFailed("Empty response from gate server")
         }
         return try JSONDecoder().decode(GateBridgeResponse.self, from: responseBytes)
+    }
+}
+
+private enum GateSocketOptions {
+    static func configure(fd: Int32, receiveTimeoutMs: Int, sendTimeoutMs: Int) {
+        var noSigPipe: Int32 = 1
+        _ = Darwin.setsockopt(
+            fd,
+            SOL_SOCKET,
+            SO_NOSIGPIPE,
+            &noSigPipe,
+            socklen_t(MemoryLayout<Int32>.size)
+        )
+
+        var rcv = makeTimeval(milliseconds: receiveTimeoutMs)
+        _ = Darwin.setsockopt(
+            fd,
+            SOL_SOCKET,
+            SO_RCVTIMEO,
+            &rcv,
+            socklen_t(MemoryLayout<timeval>.size)
+        )
+
+        var snd = makeTimeval(milliseconds: sendTimeoutMs)
+        _ = Darwin.setsockopt(
+            fd,
+            SOL_SOCKET,
+            SO_SNDTIMEO,
+            &snd,
+            socklen_t(MemoryLayout<timeval>.size)
+        )
+    }
+
+    private static func makeTimeval(milliseconds: Int) -> timeval {
+        let clampedMs = max(100, milliseconds)
+        return timeval(
+            tv_sec: clampedMs / 1000,
+            tv_usec: __darwin_suseconds_t((clampedMs % 1000) * 1000)
+        )
     }
 }

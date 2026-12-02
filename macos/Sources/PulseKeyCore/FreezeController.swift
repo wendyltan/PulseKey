@@ -25,13 +25,22 @@ public struct FrozenTarget: Identifiable, Equatable, Sendable {
     public var id: Int32 { pgid }
     public let pgid: Int32
     public let pids: [Int32]
+    public let processNames: [String]
     public let agentID: UUID
     public let agentName: String
     public let frozenAt: Date
 
-    public init(pgid: Int32, pids: [Int32], agentID: UUID, agentName: String, frozenAt: Date = Date()) {
+    public init(
+        pgid: Int32,
+        pids: [Int32],
+        processNames: [String] = [],
+        agentID: UUID,
+        agentName: String,
+        frozenAt: Date = Date()
+    ) {
         self.pgid = pgid
         self.pids = pids
+        self.processNames = processNames
         self.agentID = agentID
         self.agentName = agentName
         self.frozenAt = frozenAt
@@ -90,12 +99,20 @@ public final class FreezeController: @unchecked Sendable {
             return FreezeTransitionResult(affectedPGIDs: [], skippedProtectedCount: 0, failedPGIDs: [])
         }
 
-        var pgidMap: [Int32: (pids: [Int32], agent: EnrolledAgent)] = [:]
+        // Protect any PGID that contains a protected/excluded process or self PGID,
+        // preventing SIGSTOP from collaterally freezing protected processes sharing a PGID.
+        let protectedPGIDs = Set(
+            samples
+                .filter { exclusionPolicy.isProtected($0) || $0.pgid <= 1 || $0.pgid == selfPGID }
+                .map(\.pgid)
+        )
+
+        var pgidMap: [Int32: (pids: [Int32], names: Set<String>, agent: EnrolledAgent)] = [:]
         var skippedProtected = 0
 
         for agent in enabledAgents {
             for sample in samples where agent.matches(sample) {
-                if exclusionPolicy.isProtected(sample) || sample.pgid <= 1 || sample.pgid == selfPGID {
+                if protectedPGIDs.contains(sample.pgid) || exclusionPolicy.isProtected(sample) || sample.pgid <= 1 || sample.pgid == selfPGID {
                     skippedProtected += 1
                     continue
                 }
@@ -103,9 +120,10 @@ public final class FreezeController: @unchecked Sendable {
                     if !existing.pids.contains(sample.pid) {
                         existing.pids.append(sample.pid)
                     }
+                    existing.names.insert(sample.name)
                     pgidMap[sample.pgid] = existing
                 } else {
-                    pgidMap[sample.pgid] = (pids: [sample.pid], agent: agent)
+                    pgidMap[sample.pgid] = (pids: [sample.pid], names: [sample.name], agent: agent)
                 }
             }
         }
@@ -126,6 +144,7 @@ public final class FreezeController: @unchecked Sendable {
                     FrozenTarget(
                         pgid: pgid,
                         pids: info.pids.sorted(),
+                        processNames: Array(info.names).sorted(),
                         agentID: info.agent.id,
                         agentName: info.agent.displayName
                     )
@@ -152,7 +171,8 @@ public final class FreezeController: @unchecked Sendable {
     @discardableResult
     public func resumeOnVerifiedReconnect(
         incomingMAC: String,
-        boundMAC: String?
+        boundMAC: String?,
+        samples: [ProcessSample]? = nil
     ) -> FreezeTransitionResult? {
         lock.lock()
         guard _isFrozen else {
@@ -166,20 +186,26 @@ public final class FreezeController: @unchecked Sendable {
             return nil
         }
         lock.unlock()
-        return resumeAllFrozenTargets()
+        return resumeAllFrozenTargets(samples: samples)
     }
 
-    /// Sends SIGCONT to all frozen process groups (e.g., on verified replug or Touch ID emergency unfreeze).
+    /// Sends SIGCONT to verified frozen process groups (e.g., on verified replug or Touch ID emergency unfreeze).
+    /// When `samples` is provided, verifies PGID ownership to avoid signaling a recycled PGID.
     @discardableResult
-    public func resumeAllFrozenTargets() -> FreezeTransitionResult {
+    public func resumeAllFrozenTargets(samples: [ProcessSample]? = nil) -> FreezeTransitionResult {
         lock.lock()
         let targets = _frozenTargets
         lock.unlock()
 
         var resumed: [Int32] = []
         var failed: [Int32] = []
+        var skippedStale = 0
 
         for target in targets {
+            if let samples, !targetStillMatchesLiveProcess(target, in: samples) {
+                skippedStale += 1
+                continue
+            }
             let rc = signalSender.sendToProcessGroup(target.pgid, signal: SIGCONT)
             if rc == 0 {
                 resumed.append(target.pgid)
@@ -196,8 +222,25 @@ public final class FreezeController: @unchecked Sendable {
 
         return FreezeTransitionResult(
             affectedPGIDs: resumed,
-            skippedProtectedCount: 0,
+            skippedProtectedCount: skippedStale,
             failedPGIDs: failed
         )
+    }
+
+    private func targetStillMatchesLiveProcess(_ target: FrozenTarget, in samples: [ProcessSample]) -> Bool {
+        let samePGID = samples.filter { $0.pgid == target.pgid }
+        guard !samePGID.isEmpty else { return false }
+
+        return samePGID.contains { sample in
+            let pidMatches = target.pids.contains(sample.pid)
+            let nameMatches = target.processNames.contains {
+                $0.caseInsensitiveCompare(sample.name) == .orderedSame
+            } || target.agentName.caseInsensitiveCompare(sample.name) == .orderedSame
+
+            if pidMatches && (nameMatches || sample.isStopped || target.processNames.isEmpty) {
+                return true
+            }
+            return sample.isStopped && nameMatches
+        }
     }
 }

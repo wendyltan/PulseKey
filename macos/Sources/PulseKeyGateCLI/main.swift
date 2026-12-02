@@ -5,6 +5,7 @@ import PulseKeyCore
 @main
 struct PulseKeyGateCLI {
     static func main() {
+        Darwin.signal(SIGPIPE, SIG_IGN)
         let args = Array(CommandLine.arguments.dropFirst())
         if args.isEmpty || args.contains("--help") || args.contains("-h") {
             printUsage()

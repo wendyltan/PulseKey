@@ -78,6 +78,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var connection: SerialConnection?
     private var hasCompletedHandshake = false
     private var wasConnectedForUnplugFreeze = false
+    private var suppressedAutoConnectPorts: Set<String> = []
+    private var handshakePingTask: DispatchWorkItem?
     private var connectedPortPath: String?
     private var connectedMAC: String?
     private var connectedFirmware: String?
@@ -96,6 +98,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var sampleTimer: DispatchSourceTimer?
     private var gateServer: GateSocketServer?
     private let socketPath: String
+    private let handshakePingDelay: TimeInterval
 
     public var onSnapshotChanged: (@Sendable (CoordinatorSnapshot) -> Void)?
 
@@ -106,7 +109,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         processSampler: ProcessSampler = MacOSProcessSampler(),
         signalSender: SignalSender = POSIXSignalSender(),
         windowActivator: WindowActivator = MacOSWindowActivator(),
-        socketPath: String = GateSocketDefaults.defaultSocketPath
+        socketPath: String = GateSocketDefaults.defaultSocketPath,
+        handshakePingDelay: TimeInterval = 1.2
     ) {
         self.preferencesStore = preferencesStore
         self.portDiscovery = portDiscovery
@@ -115,6 +119,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         self.signalSender = signalSender
         self.windowActivator = windowActivator
         self.socketPath = socketPath
+        self.handshakePingDelay = handshakePingDelay
 
         self.radar = ProcessRadar()
         self.freezeController = FreezeController(signalSender: signalSender)
@@ -157,7 +162,34 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         if sendConfig {
             sendHardwareConfig(newHardware)
         }
-        refreshProcessesAndTelemetry()
+        notifySnapshot()
+        queue.async { [weak self] in
+            self?.refreshProcessesAndTelemetry()
+        }
+    }
+
+    /// Updates hardware-only settings (sliders/toggles) without triggering `/bin/ps` on the caller thread.
+    public func updateHardwarePreferences(_ mutate: (inout HardwareConfig) -> Void) {
+        var sendConfig = false
+        var newHardware = HardwareConfig()
+
+        lock.lock()
+        let oldHW = preferences.hardware
+        mutate(&preferences.hardware)
+        let snapshotPrefs = preferences
+        if oldHW.brightness != snapshotPrefs.hardware.brightness ||
+            oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
+            oldHW.holdDurationMs != snapshotPrefs.hardware.holdDurationMs {
+            sendConfig = true
+            newHardware = snapshotPrefs.hardware
+        }
+        lock.unlock()
+
+        preferencesStore.save(snapshotPrefs)
+        if sendConfig {
+            sendHardwareConfig(newHardware)
+        }
+        notifySnapshot()
     }
 
     public func start(startSocketServer: Bool = true) {
@@ -211,12 +243,17 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         let sTimer = sampleTimer
         let server = gateServer
         let conn = connection
+        let pingTask = handshakePingTask
         pulseTimer = nil
         sampleTimer = nil
         gateServer = nil
         connection = nil
+        handshakePingTask = nil
+        hasCompletedHandshake = false
+        wasConnectedForUnplugFreeze = false
         lock.unlock()
 
+        pingTask?.cancel()
         pTimer?.cancel()
         sTimer?.cancel()
         server?.stop()
@@ -232,7 +269,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             status = .frozen
         } else if pendingGate != nil {
             status = .gatePending
-        } else if connection?.isOpen == true {
+        } else if connection?.isOpen == true && hasCompletedHandshake {
             status = .connected
         } else {
             status = .offline
@@ -255,14 +292,22 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         )
     }
 
-    public func refreshPortsAndAutoConnect() {
+    public func refreshPortsAndAutoConnect(clearManualSuppression: Bool = false) {
         let ports = portDiscovery.availableUSBModemPorts()
+        let presentPaths = Set(ports.map(\.path))
 
         lock.lock()
         availablePorts = ports
+        if clearManualSuppression {
+            suppressedAutoConnectPorts.removeAll()
+        } else {
+            // Once a manually-disconnected cable is physically unplugged, allow replug to auto-connect again.
+            suppressedAutoConnectPorts = suppressedAutoConnectPorts.intersection(presentPaths)
+        }
         let currentlyOpen = connection?.isOpen == true
         let currentPath = connectedPortPath
         let preferredPath = preferences.hardware.preferredPortPath
+        let suppressed = suppressedAutoConnectPorts
         lock.unlock()
 
         if currentlyOpen, let currentPath, !ports.contains(where: { $0.path == currentPath }) {
@@ -270,7 +315,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             return
         }
 
-        if !currentlyOpen, let target = selectPort(from: ports, preferredPath: preferredPath) {
+        let eligiblePorts = ports.filter { !suppressed.contains($0.path) }
+        if !currentlyOpen, let target = selectPort(from: eligiblePorts, preferredPath: preferredPath) {
             connect(to: target.path)
         } else {
             notifySnapshot()
@@ -280,10 +326,19 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     public func connect(to portPath: String) {
         lock.lock()
         let existing = connection
+        let oldPingTask = handshakePingTask
         connection = nil
         connectedPortPath = nil
         hasCompletedHandshake = false
+        wasConnectedForUnplugFreeze = false
+        connectedMAC = nil
+        connectedFirmware = nil
+        boardFPS = nil
+        handshakePingTask = nil
+        suppressedAutoConnectPorts.remove(portPath)
         lock.unlock()
+
+        oldPingTask?.cancel()
         existing?.close()
 
         let conn = connectionFactory.makeConnection(portPath: portPath)
@@ -296,18 +351,23 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
         do {
             try conn.open()
+            let pingDelayMs = max(10, Int((handshakePingDelay * 1000.0).rounded()))
+            let pingWork = DispatchWorkItem { [weak self, weak conn] in
+                guard let self, let conn else { return }
+                self.sendHandshakePingIfNeeded(for: conn)
+            }
+
             lock.lock()
             connection = conn
             connectedPortPath = portPath
             preferences.hardware.preferredPortPath = portPath
-            wasConnectedForUnplugFreeze = true
-            lastEventNote = "Connected \(URL(fileURLWithPath: portPath).lastPathComponent)"
-            let hwConfig = preferences.hardware
+            handshakePingTask = pingWork
+            lastEventNote = "Awaiting handshake \(URL(fileURLWithPath: portPath).lastPathComponent)"
+            let snapshotPrefs = preferences
             lock.unlock()
 
-            preferencesStore.save(currentPreferences())
-            sendHardwareConfig(hwConfig)
-            sendMessage(.ping(PingMessage()))
+            preferencesStore.save(snapshotPrefs)
+            queue.asyncAfter(deadline: .now() + .milliseconds(pingDelayMs), execute: pingWork)
             notifySnapshot()
         } catch {
             lock.lock()
@@ -320,13 +380,22 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     public func disconnectManually() {
         lock.lock()
         let conn = connection
+        let pingTask = handshakePingTask
+        if let portPath = connectedPortPath {
+            suppressedAutoConnectPorts.insert(portPath)
+        }
         connection = nil
         connectedPortPath = nil
         hasCompletedHandshake = false
         wasConnectedForUnplugFreeze = false
+        connectedMAC = nil
+        connectedFirmware = nil
+        boardFPS = nil
+        handshakePingTask = nil
         lastEventNote = "Disconnected"
         lock.unlock()
 
+        pingTask?.cancel()
         conn?.close()
         notifySnapshot()
     }
@@ -382,7 +451,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
     @discardableResult
     public func emergencyUnfreeze() -> FreezeTransitionResult {
-        let result = freezeController.resumeAllFrozenTargets()
+        let samples = processSampler.sampleProcesses()
+        let result = freezeController.resumeAllFrozenTargets(samples: samples)
         lock.lock()
         lastEventNote = "Emergency unfreeze (\(result.affectedPGIDs.count) group(s))"
         lock.unlock()
@@ -445,15 +515,19 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         _ request: GateBridgeRequest,
         completion: @escaping @Sendable (GateBridgeResponse) -> Void
     ) {
+        let trimmedID = request.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedID = trimmedID.isEmpty ? "req_\(UUID().uuidString.prefix(8))" : trimmedID
+
         lock.lock()
         let prefs = preferences
-        let isHardwareOnline = (connection?.isOpen == true)
+        let conn = connection
+        let isHardwareOnline = (conn?.isOpen == true && hasCompletedHandshake)
         lock.unlock()
 
         guard prefs.gateGuardEnabled else {
             completion(
                 GateBridgeResponse(
-                    id: request.id,
+                    id: normalizedID,
                     outcome: .passthrough,
                     reason: "Gate guard disabled"
                 )
@@ -469,7 +543,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         guard let match = ruleEngine.evaluate(command: request.command) else {
             completion(
                 GateBridgeResponse(
-                    id: request.id,
+                    id: normalizedID,
                     outcome: .passthrough,
                     reason: "No high-risk rule matched"
                 )
@@ -477,12 +551,12 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             return
         }
 
-        guard isHardwareOnline else {
+        guard isHardwareOnline, let conn else {
             setEventNote("Gate blocked (offline): \(match.ruleID)")
             notifySnapshot()
             completion(
                 GateBridgeResponse(
-                    id: request.id,
+                    id: normalizedID,
                     outcome: .hardwareOffline,
                     ruleID: match.ruleID,
                     ruleName: match.ruleName,
@@ -492,24 +566,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             return
         }
 
-        // Cancel any superseded pending gate.
-        lock.lock()
-        let oldPending = pendingGate
-        pendingGate = nil
-        lock.unlock()
-        if let oldPending {
-            let superseded = GateBridgeResponse(
-                id: oldPending.session.id,
-                outcome: .deny,
-                ruleID: oldPending.session.ruleID,
-                ruleName: oldPending.session.ruleName,
-                reason: "Superseded by newer gate request"
-            )
-            _ = oldPending.finishOnce(superseded)
-        }
-
         let session = ActiveGateSession(
-            id: request.id,
+            id: normalizedID,
             agent: request.agent,
             ruleID: match.ruleID,
             ruleName: match.ruleName,
@@ -517,6 +575,31 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             startedAt: Date(),
             timeoutMs: max(3000, request.timeoutMs)
         )
+
+        let gateMsg = GateMessage(
+            id: session.id,
+            agent: session.agent,
+            rule: session.ruleID,
+            cmd: session.command,
+            timeoutMs: session.timeoutMs
+        )
+        let gatePayload: Data
+        do {
+            gatePayload = try ProtocolCodec.encodeLine(.gate(gateMsg))
+        } catch {
+            setEventNote("Gate encode error: \(error)")
+            notifySnapshot()
+            completion(
+                GateBridgeResponse(
+                    id: session.id,
+                    outcome: .deny,
+                    ruleID: match.ruleID,
+                    ruleName: match.ruleName,
+                    reason: "Failed to encode gate packet: \(error)"
+                )
+            )
+            return
+        }
 
         let timeoutWork = DispatchWorkItem { [weak self] in
             self?.handleGateTimeout(id: session.id)
@@ -528,19 +611,45 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             completion: completion
         )
 
+        // Cancel any superseded pending gate and register new entry before writing so fast responses match.
         lock.lock()
+        let oldPending = pendingGate
         pendingGate = entry
         lastEventNote = "Awaiting physical hold: \(match.ruleID)"
         lock.unlock()
 
-        let gateMsg = GateMessage(
-            id: session.id,
-            agent: session.agent,
-            rule: session.ruleID,
-            cmd: session.command,
-            timeoutMs: session.timeoutMs
-        )
-        sendMessage(.gate(gateMsg))
+        if let oldPending {
+            let superseded = GateBridgeResponse(
+                id: oldPending.session.id,
+                outcome: .deny,
+                ruleID: oldPending.session.ruleID,
+                ruleName: oldPending.session.ruleName,
+                reason: "Superseded by newer gate request"
+            )
+            _ = oldPending.finishOnce(superseded)
+        }
+
+        do {
+            try conn.send(gatePayload)
+        } catch {
+            lock.lock()
+            if pendingGate === entry {
+                pendingGate = nil
+            }
+            lock.unlock()
+            _ = entry.finishOnce(
+                GateBridgeResponse(
+                    id: session.id,
+                    outcome: .hardwareOffline,
+                    ruleID: match.ruleID,
+                    ruleName: match.ruleName,
+                    reason: "Failed to transmit gate request to PulseKey"
+                )
+            )
+            handleUnexpectedDisconnect()
+            return
+        }
+
         queue.asyncAfter(deadline: .now() + .milliseconds(session.timeoutMs), execute: timeoutWork)
         refreshProcessesAndTelemetry()
     }
@@ -555,7 +664,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         switch message {
         case .hello(let hello):
             lock.lock()
+            let pingTask = handshakePingTask
+            handshakePingTask = nil
             hasCompletedHandshake = true
+            wasConnectedForUnplugFreeze = true
             connectedMAC = hello.mac
             connectedFirmware = hello.fw
             if preferences.hardware.boundDeviceMAC == nil || preferences.hardware.boundDeviceMAC?.isEmpty == true {
@@ -565,9 +677,15 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             let prefsSnapshot = preferences
             lock.unlock()
 
+            pingTask?.cancel()
             preferencesStore.save(prefsSnapshot)
             sendHardwareConfig(prefsSnapshot.hardware)
-            if let resumed = freezeController.resumeOnVerifiedReconnect(incomingMAC: hello.mac, boundMAC: boundMAC) {
+            let latestSamples = processSampler.sampleProcesses()
+            if let resumed = freezeController.resumeOnVerifiedReconnect(
+                incomingMAC: hello.mac,
+                boundMAC: boundMAC,
+                samples: latestSamples
+            ) {
                 setEventNote("Verified \(hello.mac); resumed \(resumed.affectedPGIDs.count) group(s)")
             } else {
                 setEventNote("Handshake ok (\(hello.fw))")
@@ -641,7 +759,11 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
     private func handleUnexpectedDisconnect() {
         lock.lock()
-        let conn = connection
+        guard let conn = connection else {
+            lock.unlock()
+            return
+        }
+        let pingTask = handshakePingTask
         let shouldFreeze = wasConnectedForUnplugFreeze && preferences.unplugSoftFreezeEnabled
         let enrolled = preferences.enrolledAgents
         let exclusions = preferences.userExclusions
@@ -652,9 +774,14 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         connectedPortPath = nil
         hasCompletedHandshake = false
         wasConnectedForUnplugFreeze = false
+        connectedMAC = nil
+        connectedFirmware = nil
+        boardFPS = nil
+        handshakePingTask = nil
         lock.unlock()
 
-        conn?.close()
+        pingTask?.cancel()
+        conn.close()
 
         if let pending {
             _ = pending.finishOnce(
@@ -684,17 +811,36 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         refreshProcessesAndTelemetry()
     }
 
+    private func sendHandshakePingIfNeeded(for targetConn: SerialConnection) {
+        lock.lock()
+        let shouldPing = (connection === targetConn) && targetConn.isOpen && !hasCompletedHandshake
+        lock.unlock()
+
+        guard shouldPing else { return }
+        guard let data = try? ProtocolCodec.encodeLine(.ping(PingMessage())) else { return }
+        do {
+            try targetConn.send(data)
+        } catch {
+            handleUnexpectedDisconnect()
+        }
+    }
+
     private func tickTelemetry() {
         lock.lock()
-        let isOpen = connection?.isOpen == true
+        let ready = (connection?.isOpen == true) && hasCompletedHandshake
         let pulse = latestPulse
         lock.unlock()
 
-        guard isOpen else { return }
+        guard ready else { return }
         sendMessage(.pulse(pulse))
     }
 
     private func sendHardwareConfig(_ hw: HardwareConfig) {
+        lock.lock()
+        let ready = (connection?.isOpen == true) && hasCompletedHandshake
+        lock.unlock()
+
+        guard ready else { return }
         sendMessage(.config(ConfigMessage(brightness: hw.brightness, rgb: hw.rgbEnabled, holdMs: hw.holdDurationMs)))
     }
 

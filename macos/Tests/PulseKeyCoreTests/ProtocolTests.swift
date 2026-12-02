@@ -42,6 +42,21 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(data.last, 0x0A)
     }
 
+    func testEncodeGateWithHeavyJSONEscapingStaysWithin512Bytes() throws {
+        // Each ASCII control/quote/backslash expands 2x-6x in JSON.
+        let escapedHeavy = String(repeating: "\"\\\u{001B}", count: 90)
+        let gate = GateMessage(
+            id: "req_escape_001",
+            agent: "Codex",
+            rule: "remote_script_exec",
+            cmd: escapedHeavy,
+            timeoutMs: 30_000
+        )
+        let data = try ProtocolCodec.encodeLine(.gate(gate))
+        XCTAssertLessThanOrEqual(data.count, PulseKeyProtocol.maxLineBytes)
+        XCTAssertEqual(data.last, 0x0A)
+    }
+
     func testEncodeConfigClampsValues() throws {
         let cfg = ConfigMessage(brightness: 2, rgb: false, holdMs: 5000)
         XCTAssertEqual(cfg.brightness, 10)
