@@ -3,6 +3,12 @@ import Foundation
 /// Host-clock P-QRS-T and scope coordinates, mirrored by firmware/main/ecg_synth.c.
 public struct ECGSignal: Equatable, Sendable {
     public static let width = 320.0
+    static let beatPhaseUnits = 60_000
+    static let rPeakPhaseUnits = 17_700
+
+    static func phaseUnits(clockMilliseconds: Int, bpm: Int, offset: Int) -> Int {
+        (clockMilliseconds % beatPhaseUnits * bpm + offset) % beatPhaseUnits
+    }
 
     public let headX: Double
     private let phase: Double
@@ -16,7 +22,8 @@ public struct ECGSignal: Equatable, Sendable {
         sweepSpeed = Double(speed)
         headX = Double((clock * speed) % 320_000) / 1_000
         let offset = phaseOffset ?? laneIndex * 20_000
-        phase = Double((clock % 60_000 * lane.bpm + offset) % 60_000) / 60_000
+        phase = Double(Self.phaseUnits(clockMilliseconds: clock, bpm: lane.bpm, offset: offset))
+            / Double(Self.beatPhaseUnits)
     }
 
     public func deflection(pixelsBehindHead distance: Double) -> Double {
@@ -28,7 +35,7 @@ public struct ECGSignal: Equatable, Sendable {
         }
         let wave = 0.13 * gaussian(0.150, 0.030)
                  - 0.15 * gaussian(0.262, 0.010)
-                 + 1.00 * gaussian(0.295, 0.011)
+                 + 1.00 * gaussian(Double(Self.rPeakPhaseUnits) / Double(Self.beatPhaseUnits), 0.011)
                  - 0.29 * gaussian(0.326, 0.012)
                  + 0.27 * gaussian(0.535, 0.048)
         let amp = lane.amp * (lane.state == .frozen ? 0.14 : 1)

@@ -48,7 +48,7 @@ final class ProcessRadarAndPickerTests: XCTestCase {
     }
 
     func testProcessRadarAggregatesDescendantTreeCPUWhileAnchoringPrimaryPID() {
-        let radar = ProcessRadar(activeCPUThreshold: 3.0)
+        let radar = ProcessRadar()
         let agent = EnrolledAgent(
             displayName: "Antigravity",
             processName: "Antigravity",
@@ -97,19 +97,39 @@ final class ProcessRadarAndPickerTests: XCTestCase {
             )
         ]
 
-        let statuses = radar.evaluate(
-            enrolledAgents: [agent],
-            samples: samples,
-            isSystemFrozen: false,
-            exclusionPolicy: ExclusionPolicy()
-        )
-
+        let now = Date()
+        func evaluate(_ seconds: TimeInterval, in processes: [ProcessSample] = samples) -> [AgentLiveStatus] {
+            radar.evaluate(enrolledAgents: [agent], samples: processes, isSystemFrozen: false,
+                           exclusionPolicy: ExclusionPolicy(), now: now.addingTimeInterval(seconds))
+        }
+        let shellOnly = Array(samples.prefix(2)) + [
+            ProcessSample(pid: 103, pgid: 100, ppid: 100, name: "Helper (GPU)", cpuPercent: 21),
+            ProcessSample(pid: 104, pgid: 100, ppid: 100, name: "Utility",
+                          executablePath: "/Antigravity/NetworkService", cpuPercent: 19),
+            ProcessSample(pid: 105, pgid: 100, ppid: 100, name: "bare-modifier-monitor", cpuPercent: 17),
+            ProcessSample(pid: 106, pgid: 100, ppid: 100, name: "browser_crashpad_handler", cpuPercent: 12),
+            ProcessSample(pid: 107, pgid: 100, ppid: 100, name: "StorageService", cpuPercent: 11)
+        ]
+        XCTAssertEqual(evaluate(0, in: shellOnly)[0].state, .idle)
+        XCTAssertEqual(evaluate(1, in: shellOnly)[0].totalCPUPercent, 0.5)
+        XCTAssertEqual(evaluate(2)[0].state, .idle)
+        XCTAssertEqual(evaluate(2.1)[0].state, .idle)
+        XCTAssertEqual(evaluate(3, in: shellOnly)[0].state, .idle)
+        XCTAssertEqual(evaluate(4)[0].state, .idle)
+        let statuses = evaluate(5)
         XCTAssertEqual(statuses.count, 1)
         let status = statuses[0]
         XCTAssertEqual(status.state, .running)
         XCTAssertEqual(status.primaryPID, 100)
         XCTAssertEqual(status.matchingPIDs, [100])
-        XCTAssertEqual(status.totalCPUPercent, 21.0, accuracy: 0.01)
+        XCTAssertEqual(status.totalCPUPercent, 9.0, accuracy: 0.01)
+        XCTAssertEqual(radar.buildPulseMessage(statuses: statuses, isSystemFrozen: false, hasActiveGate: false).msg,
+                       "RUN: language_server 9.0%")
+        XCTAssertEqual(evaluate(6, in: shellOnly)[0].state, .waiting)
+        XCTAssertEqual(evaluate(9, in: shellOnly)[0].state, .waiting)
+        XCTAssertEqual(evaluate(10, in: shellOnly)[0].state, .idle)
+        XCTAssertEqual(evaluate(11)[0].state, .idle)
+        XCTAssertEqual(evaluate(12, in: shellOnly)[0].state, .idle)
     }
 
     func testProcessTreeSkipsProtectedDescendantsAndHandlesCycles() {

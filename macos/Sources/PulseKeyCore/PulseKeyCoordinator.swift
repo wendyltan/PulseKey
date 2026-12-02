@@ -131,6 +131,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var lastEventNote: String?
 
     private var pulseTimer: DispatchSourceTimer?
+    private var heartbeatAudio: HeartbeatAudioEngine?
     private var pulseIntervalMs: Int?
     private var sampleTimer: DispatchSourceTimer?
     private var idleProcessPolls = 0
@@ -191,6 +192,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences)
+        if oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled {
+            updateHeartbeatAudioLocked()
+        }
         let snapshotPrefs = preferences
         if oldHW.brightness != snapshotPrefs.hardware.brightness ||
             oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
@@ -218,6 +222,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences.hardware)
+        if oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled {
+            updateHeartbeatAudioLocked()
+        }
         let snapshotPrefs = preferences
         if oldHW.brightness != snapshotPrefs.hardware.brightness ||
             oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
@@ -274,6 +281,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         pulseTimer = pTimer
         sampleTimer = sTimer
+        updateHeartbeatAudioLocked()
         idleProcessPolls = 0
         updatePulseTimerLocked()
         pTimer.resume()
@@ -291,6 +299,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         pulseTimer = nil
         pulseIntervalMs = nil
         sampleTimer = nil
+        heartbeatAudio = nil
         gateServer = nil
         connection = nil
         handshakePingTask = nil
@@ -469,17 +478,18 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         liveSamples = samples
         let policy = ExclusionPolicy(userExclusions: prefs.userExclusions)
         let isFrozen = freezeController.isFrozen
-        let statuses = radar.evaluate(
+        let (statuses, threads) = radar.evaluate(
             enrolledAgents: prefs.enrolledAgents,
             samples: samples,
             isSystemFrozen: isFrozen,
             exclusionPolicy: policy,
             now: now
-        )
-        agentStatuses = statuses
-        let threads = t3MetadataPoll.update(statuses: statuses, now: sampleTime) {
-            t3MetadataReader.readRunningThreads()
+        ) { isT3Eligible in
+            t3MetadataPoll.update(isEligible: isT3Eligible, now: sampleTime) {
+                t3MetadataReader.readRunningThreads()
+            }
         }
+        agentStatuses = statuses
         let telemetry = radar.buildTelemetry(
             statuses: statuses,
             isSystemFrozen: isFrozen,
@@ -498,6 +508,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             encodedPulse = nil
         }
         updatePulseTimerLocked()
+        updateHeartbeatAudioLocked()
         lock.unlock()
 
         notifySnapshot()
@@ -987,6 +998,21 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                 send(stamped, over: conn)
             }
         }
+    }
+
+    private func updateHeartbeatAudioLocked() {
+        guard sampleTimer != nil,
+              let rhythm = HeartbeatRhythm(enabled: preferences.hardware.audioBeepEnabled, pulse: latestPulse) else {
+            heartbeatAudio = nil
+            return
+        }
+        if heartbeatAudio == nil {
+            heartbeatAudio = HeartbeatAudioEngine(queue: queue) { [weak self] in
+                guard let self else { return }
+                self.lock.withLock { self.heartbeatAudio?.tick() }
+            }
+        }
+        heartbeatAudio?.update(rhythm)
     }
 
     private func sendHardwareConfig(_ hw: HardwareConfig) {

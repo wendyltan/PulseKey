@@ -1,5 +1,18 @@
 import Foundation
 
+extension EnrolledAgent {
+    var telemetryName: String { Self.cleanTelemetryName(displayName) }
+
+    static func cleanTelemetryName(_ name: String) -> String {
+        for suffix in [" (Beta)", " (Preview)", " (Canary)", " (Nightly)"] {
+            if let range = name.range(of: suffix, options: [.anchored, .backwards, .caseInsensitive]) {
+                return String(name[..<range.lowerBound])
+            }
+        }
+        return name
+    }
+}
+
 struct RadarTelemetry {
     let pulse: PulseMessage
     let laneAgentIDs: [UUID]
@@ -13,20 +26,19 @@ struct RadarTelemetry {
 struct LaneCandidate {
     let status: AgentLiveStatus
     let thread: T3ActiveThread?
-    let cpu: Double
     let bpmOffset: Int
 
-    init(status: AgentLiveStatus, thread: T3ActiveThread? = nil, cpu: Double? = nil, bpmOffset: Int = 0) {
+    init(status: AgentLiveStatus, thread: T3ActiveThread? = nil, bpmOffset: Int = 0) {
         self.status = status
         self.thread = thread
-        self.cpu = cpu ?? status.totalCPUPercent
         self.bpmOffset = bpmOffset
     }
 
     var state: AgentState { thread == nil ? status.state : .running }
+    var cpu: Double { status.totalCPUPercent }
 
     private var family: (tag: String, color: String) {
-        let process = status.agent.processName
+        let process = EnrolledAgent.cleanTelemetryName(status.agent.processName)
         let identity = [thread?.model, thread?.provider, thread == nil ? process : nil]
             .compactMap { $0?.lowercased() }.joined(separator: " ")
         if identity.contains("hydrogen") { return ("HYD", "#00E5FF") }
@@ -63,7 +75,7 @@ struct LaneCandidate {
         }
     }
 
-    func lane(color: String) -> PulseLane {
+    private var tag: String {
         let effort = thread?.effort.flatMap { value -> String? in
             switch value {
             case "low", "minimal": return "L"
@@ -76,7 +88,10 @@ struct LaneCandidate {
             }
         }
         let suffix = effort.map { "-\($0)" } ?? ""
-        let tag = String(family.tag.prefix(max(1, 8 - suffix.count))) + suffix
+        return String(family.tag.prefix(max(1, 8 - suffix.count))) + suffix
+    }
+
+    func lane(color: String) -> PulseLane {
         let cpuBoost = Int(min(max(cpu * 0.65, 0), 55))
         let amp: Double
         switch state {
@@ -90,22 +105,27 @@ struct LaneCandidate {
     }
 
     var message: String {
-        let prefix: String
+        let label: String
         switch state {
-        case .running: prefix = "RUN"
-        case .waiting: prefix = "WAIT"
-        case .error: prefix = "ERR"
-        case .idle: prefix = "IDLE"
-        case .frozen: prefix = "FRZ"
+        case .running: label = "RUN"
+        case .waiting: label = "WAIT"
+        case .error: label = "ERR"
+        case .idle: label = "IDLE"
+        case .frozen: label = "FRZ"
         }
+        let prefix = "\(label): "
         if let thread {
-            let model = thread.model ?? thread.provider
-            let effort = thread.effort.map { " \($0)" } ?? ""
-            let suffix = ProtocolSanitizer.truncateASCII(effort, maxChars: 8)
-            return "\(prefix): " + ProtocolSanitizer.truncateASCII(model, maxChars: 28 - prefix.count - 2 - suffix.count) + suffix
+            var model = thread.model ?? thread.provider
+            for suffix in ["-hydrogen", "-sol"] where model.lowercased().hasSuffix(suffix) {
+                model.removeLast(suffix.count)
+            }
+            return "\(prefix)\(tag) \(model)"
         }
-        let process = ProtocolSanitizer.truncateASCII(status.agent.processName, maxChars: 28)
+        let cpuSuffix = state == .running || state == .waiting
+            ? String(format: " %.1f%%", locale: Locale(identifier: "en_US_POSIX"), cpu) : ""
+        let name = EnrolledAgent.cleanTelemetryName(status.activeProcessName ?? status.agent.processName)
+        let process = ProtocolSanitizer.truncateASCII(name, maxChars: 28 - prefix.count - cpuSuffix.count)
             .trimmingCharacters(in: .whitespaces)
-        return "\(prefix): \(process.isEmpty ? family.tag : process)"
+        return "\(prefix)\(process.isEmpty ? family.tag : process)\(cpuSuffix)"
     }
 }

@@ -227,12 +227,15 @@ final class CoordinatorAndSocketTests: XCTestCase {
             processSampler: sampler, windowActivator: StubWindowActivator()
         )
         let restored = expectation(description: "Live lanes restored")
+        let activated = DispatchSemaphore(value: 0)
         let previewed = DispatchSemaphore(value: 0)
         coordinator.onSnapshotChanged = { snapshot in
             if snapshot.latestPulse.agent == "SelfTest" {
                 previewed.signal()
             } else if snapshot.lastEventNote == "Dual-lane telemetry test ended" {
                 restored.fulfill()
+            } else if snapshot.latestPulse.displayLanes.count == 2 {
+                activated.signal()
             }
         }
         coordinator.start(startSocketServer: false)
@@ -240,6 +243,7 @@ final class CoordinatorAndSocketTests: XCTestCase {
         let conn = try XCTUnwrap(factory.lastConnection)
         conn.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#)
 
+        XCTAssertEqual(activated.wait(timeout: .now() + 2.5), .success)
         let live = coordinator.snapshot()
         XCTAssertEqual(live.laneAgentIDs, [codex.id, antigravity.id])
         XCTAssertEqual(coordinator.triggerFocusJump()?.targetPID, 100)

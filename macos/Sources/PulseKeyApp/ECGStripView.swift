@@ -30,7 +30,7 @@ struct ECGStripView: View {
                 }
             }
         }
-        .background(Color(red: 5.0 / 255, green: 9.0 / 255, blue: 13.0 / 255))
+        .background(Color.black)
         .clipShape(shape)
         .overlay(shape.strokeBorder(primaryColor.opacity(0.28), lineWidth: 1).allowsHitTesting(false))
         .frame(height: lanes.count == 3 ? 104 : (lanes.count == 2 ? 92 : 64))
@@ -181,23 +181,32 @@ struct ECGStripView: View {
     }
 
     private func drawGrid(in context: GraphicsContext, size: CGSize, showGrid: Bool) {
-        var path = Path()
+        var minor = Path()
+        var major = Path()
+        func addLine(from start: CGPoint, to end: CGPoint, isMajor: Bool) {
+            if isMajor {
+                major.move(to: start)
+                major.addLine(to: end)
+            } else {
+                minor.move(to: start)
+                minor.addLine(to: end)
+            }
+        }
         let baseline = size.height * 68 / 104
-        path.move(to: CGPoint(x: 0, y: baseline))
-        path.addLine(to: CGPoint(x: size.width, y: baseline))
+        addLine(from: CGPoint(x: 0, y: baseline), to: CGPoint(x: size.width, y: baseline), isMajor: true)
         if showGrid {
             for x in stride(from: 8, to: 320, by: 8) {
                 let px = CGFloat(x) / 320 * size.width
-                path.move(to: CGPoint(x: px, y: 0))
-                path.addLine(to: CGPoint(x: px, y: size.height))
+                addLine(from: CGPoint(x: px, y: 0), to: CGPoint(x: px, y: size.height), isMajor: x.isMultiple(of: 32))
             }
-            for step in 1..<13 {
-                let y = CGFloat(step) / 13 * size.height
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: size.width, y: y))
+            let logicalHeight = 104 / lanes.count
+            for y in stride(from: 8, to: logicalHeight, by: 8) {
+                let py = CGFloat(y) / CGFloat(logicalHeight) * size.height
+                addLine(from: CGPoint(x: 0, y: py), to: CGPoint(x: size.width, y: py), isMajor: y.isMultiple(of: 32))
             }
         }
-        context.stroke(path, with: .color(Color(hex: "#122836").opacity(0.75)), lineWidth: 0.5)
+        context.stroke(minor, with: .color(Color(hex: "#060C10")), lineWidth: 0.5)
+        context.stroke(major, with: .color(Color(hex: "#0C161C")), lineWidth: 0.5)
     }
 
     private func drawSeparators(in context: GraphicsContext, size: CGSize, laneHeight: CGFloat) {
@@ -207,7 +216,7 @@ struct ECGStripView: View {
             path.move(to: CGPoint(x: 0, y: y))
             path.addLine(to: CGPoint(x: size.width, y: y))
         }
-        context.stroke(path, with: .color(Color(hex: "#123942")),
+        context.stroke(path, with: .color(Color(hex: "#0C161C")),
                        style: StrokeStyle(lineWidth: 0.75, dash: [3, 4]))
     }
 
@@ -235,12 +244,18 @@ struct ECGStripView: View {
         }
         for (band, path) in paths.enumerated().reversed() {
             let fade = pow(0.72, Double(band))
-            context.stroke(path, with: .color(color.opacity(fade * 0.26)),
-                           style: StrokeStyle(lineWidth: 3.4, lineCap: .round))
+            context.stroke(path, with: .color(color.opacity(fade * 0.25)),
+                           style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
             context.stroke(path, with: .color(color.opacity(fade)),
-                           style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
+                           style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+            if band == 0 {
+                context.stroke(path, with: .color(.white.opacity(0.82)),
+                               style: StrokeStyle(lineWidth: 0.65, lineCap: .round))
+            }
         }
-        context.fill(Path(ellipseIn: CGRect(x: head.x - 1.7, y: head.y - 1.7, width: 3.4, height: 3.4)),
+        context.fill(Path(ellipseIn: CGRect(x: head.x - 2.6, y: head.y - 2.6, width: 5.2, height: 5.2)),
+                     with: .color(color.opacity(0.42)))
+        context.fill(Path(ellipseIn: CGRect(x: head.x - 1.25, y: head.y - 1.25, width: 2.5, height: 2.5)),
                      with: .color(.white))
     }
 }

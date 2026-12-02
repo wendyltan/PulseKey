@@ -96,13 +96,11 @@ struct T3MetadataPoll {
     private var nextRead = DispatchTime(uptimeNanoseconds: 0)
 
     mutating func update(
-        statuses: [AgentLiveStatus],
+        isEligible: Bool,
         now: DispatchTime,
         read: () -> [T3ActiveThread]?
     ) -> [T3ActiveThread] {
-        guard statuses.contains(where: {
-            $0.agent.isEnabled && $0.agent.isT3Code && $0.primaryPID != nil && $0.state != .frozen
-        }) else {
+        guard isEligible else {
             threads = []
             nextRead = now
             return []

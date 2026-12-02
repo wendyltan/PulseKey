@@ -582,6 +582,16 @@ private struct HardwareTabView: View {
             .toggleStyle(.switch)
             .font(.system(size: 11))
 
+            Toggle(
+                "ICU 心跳音效（滴声）",
+                isOn: Binding(
+                    get: { store.preferences.hardware.audioBeepEnabled },
+                    set: { store.updateAudioBeepEnabled($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .font(.system(size: 11))
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("长按签核时长")
