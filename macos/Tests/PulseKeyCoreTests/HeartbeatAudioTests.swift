@@ -22,6 +22,24 @@ final class HeartbeatAudioTests: XCTestCase {
         XCTAssertFalse(PulseKeyPreferences.default.hardware.audioBeepEnabled)
     }
 
+    func testMonitorToneIsShortAndReturnsSmoothlyToSilence() {
+        XCTAssertEqual(HeartbeatTone.frequency, 1_560)
+        XCTAssertEqual(HeartbeatTone.attackMs, 1.5)
+        let samples = (0..<HeartbeatTone.frameCount).map(HeartbeatTone.sample(at:))
+        XCTAssertEqual(Double(samples.count) / HeartbeatTone.sampleRate, 0.020, accuracy: 0.000_001)
+        XCTAssertEqual(samples.first, 0)
+        XCTAssertEqual(samples.last, 0)
+        XCTAssertLessThan(abs(samples[1]), 0.000_1)
+        XCTAssertLessThan(abs(samples[samples.count - 2]), 0.000_1)
+        let peak = samples.map { abs($0) }.max() ?? 0
+        XCTAssertGreaterThan(peak, 0.08)
+        XCTAssertLessThan(peak, 0.11)
+        let largestStep = zip(samples, samples.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+        XCTAssertLessThan(largestStep, 0.025)
+        let crossings = zip(samples, samples.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
+        XCTAssertTrue((30...32).contains(crossings))
+    }
+
     func testRhythmOnlySchedulesAudibleStatesWhenEnabled() {
         for state in AgentState.allCases {
             let pulse = PulseMessage(agent: "Test", state: state, bpm: 118, amp: 0.88,

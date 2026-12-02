@@ -260,7 +260,7 @@ struct ECGStripView: View {
     }
 }
 
-private extension Color {
+extension Color {
     init(hex: String) {
         let value = UInt32(hex.dropFirst(), radix: 16) ?? 0x10B981
         self.init(red: Double(value >> 16) / 255, green: Double((value >> 8) & 255) / 255,

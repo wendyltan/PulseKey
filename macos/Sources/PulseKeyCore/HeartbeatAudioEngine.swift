@@ -29,6 +29,24 @@ struct HeartbeatRhythm: Equatable {
     }
 }
 
+enum HeartbeatTone {
+    static let frequency = 1_560.0
+    static let durationMs = 20.0
+    static let attackMs = 1.5
+    static let sampleRate = 48_000.0
+    static let frameCount = Int(sampleRate * durationMs / 1_000)
+
+    static func sample(at frame: Int) -> Float {
+        let attackFrames = sampleRate * attackMs / 1_000
+        let position = Double(frame)
+        let attack = min(position / attackFrames, 1)
+        let decay = max(position - attackFrames, 0) / (Double(frameCount - 1) - attackFrames)
+        let envelope = (0.5 - 0.5 * cos(.pi * attack)) * pow(0.5 + 0.5 * cos(.pi * decay), 2)
+        let phase = 2 * .pi * frequency * position / sampleRate
+        return Float(0.10 * envelope * (sin(phase) + 0.06 * sin(2 * phase)))
+    }
+}
+
 /// The coordinator owns this object under its lock, and releases it whenever the scope is quiet.
 final class HeartbeatAudioEngine {
     private let engine = AVAudioEngine()
@@ -40,18 +58,13 @@ final class HeartbeatAudioEngine {
     private var lastBeep: DispatchTime?
 
     init?(queue: DispatchQueue, onPeak: @escaping @Sendable () -> Void) {
-        let sampleRate = 48_000.0
-        let frames = AVAudioFrameCount(sampleRate * 0.035)
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+        let frames = AVAudioFrameCount(HeartbeatTone.frameCount)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: HeartbeatTone.sampleRate, channels: 1),
               let tone = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
               let samples = tone.floatChannelData?[0] else { return nil }
         tone.frameLength = frames
-        let fadeFrames = sampleRate * 0.005
         for frame in 0..<Int(frames) {
-            let distanceToEdge = min(frame, Int(frames) - 1 - frame)
-            let fade = min(Double(distanceToEdge) / fadeFrames, 1)
-            let envelope = 0.5 - 0.5 * cos(.pi * fade)
-            samples[frame] = Float(0.10 * envelope * sin(2 * .pi * 920 * Double(frame) / sampleRate))
+            samples[frame] = HeartbeatTone.sample(at: frame)
         }
         self.tone = tone
         engine.attach(player)
@@ -80,7 +93,7 @@ final class HeartbeatAudioEngine {
         let now = DispatchTime.now()
         guard now >= deadline else { return }
         let lateBy = now.uptimeNanoseconds - deadline.uptimeNanoseconds
-        let toneLength = UInt64(35_000_000)
+        let toneLength = UInt64(HeartbeatTone.durationMs * 1_000_000)
         // Avoid replaying missed peaks after sleep and coalesce peaks that would overlap the same tone.
         if lateBy < toneLength, lastBeep.map({ now.uptimeNanoseconds - $0.uptimeNanoseconds >= toneLength }) ?? true {
             if !engine.isRunning { try? engine.start() }

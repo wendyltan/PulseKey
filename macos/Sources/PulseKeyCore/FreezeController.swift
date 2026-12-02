@@ -110,8 +110,10 @@ public final class FreezeController: @unchecked Sendable {
         var pgidMap: [Int32: (pids: [Int32], names: Set<String>, agent: EnrolledAgent)] = [:]
         var skippedProtected = 0
 
+        let hostPIDs = ProcessRadar.enrolledHostPIDs(enabledAgents, samples: samples,
+                                                     childrenByPPID: Dictionary(grouping: samples, by: \.ppid))
         for agent in enabledAgents {
-            for sample in samples where agent.matches(sample) {
+            for sample in samples where agent.matches(sample) && (agent.hasBundleIdentifier || !hostPIDs.contains(sample.pid)) {
                 if protectedPGIDs.contains(sample.pgid) || exclusionPolicy.isProtected(sample) || sample.pgid <= 1 || sample.pgid == selfPGID {
                     skippedProtected += 1
                     continue

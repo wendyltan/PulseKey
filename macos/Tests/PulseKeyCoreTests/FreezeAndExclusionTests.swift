@@ -27,6 +27,23 @@ final class FreezeAndExclusionTests: XCTestCase {
         try? FileManager.default.removeItem(at: tempDir)
     }
 
+    func testStandaloneRuleDoesNotSignalAHostWorkersSeparateGroup() {
+        let sender = MockSignalSender()
+        let controller = FreezeController(signalSender: sender, selfPGID: 9999)
+        let cli = EnrolledAgent(displayName: "Codex", processName: "codex")
+        let host = EnrolledAgent(displayName: "T3 Code", processName: "T3 Code", bundleIdentifier: "com.t3tools.t3code")
+        let samples = [
+            ProcessSample(pid: 10, pgid: 10, ppid: 1, name: "T3 Code",
+                          bundleIdentifier: host.bundleIdentifier, isGUIApp: true),
+            ProcessSample(pid: 11, pgid: 11, ppid: 10, name: "codex"),
+            ProcessSample(pid: 20, pgid: 20, ppid: 1, name: "codex")
+        ]
+        let result = controller.freezeOnUnplug(enrolledAgents: [cli, host], samples: samples,
+                                               exclusionPolicy: ExclusionPolicy(), deviceMAC: nil)
+        XCTAssertEqual(result.affectedPGIDs, [10, 20])
+        XCTAssertEqual(sender.recordedSignals.map(\.pgid), [10, 20])
+    }
+
     func testExclusionPolicyProtectsSystemCoreAndUserExclusionsWithoutHardcodedProprietaryTools() {
         XCTAssertFalse(
             ExclusionPolicy.systemProtectedProcessNames.contains(where: {

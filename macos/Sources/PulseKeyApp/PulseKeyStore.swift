@@ -16,6 +16,7 @@ public final class PulseKeyStore {
     public private(set) var availablePorts: [SerialPortDescriptor] = []
     public private(set) var liveSamples: [ProcessSample] = []
     public private(set) var agentStatuses: [AgentLiveStatus] = []
+    public private(set) var liveConsoleCards: [LiveConsoleCard] = []
     public private(set) var latestPulse: PulseMessage
     public private(set) var laneAgentIDs: [UUID] = []
     public private(set) var frozenTargets: [FrozenTarget] = []
@@ -23,6 +24,7 @@ public final class PulseKeyStore {
     public private(set) var lastEventNote: String?
     public private(set) var authError: String?
 
+    @ObservationIgnored private var isConsoleVisible = false
     private let coordinator: PulseKeyCoordinator
     private let exclusionPolicy = ExclusionPolicy()
 
@@ -49,6 +51,9 @@ public final class PulseKeyStore {
         self.availablePorts = snap.availablePorts
         self.liveSamples = snap.liveSamples
         self.agentStatuses = snap.agentStatuses
+        if isConsoleVisible && liveConsoleCards != snap.liveConsoleCards {
+            liveConsoleCards = snap.liveConsoleCards
+        }
         self.latestPulse = snap.latestPulse
         self.laneAgentIDs = snap.laneAgentIDs
         self.frozenTargets = snap.frozenTargets
@@ -60,16 +65,17 @@ public final class PulseKeyStore {
 
     public func enrollProcess(_ sample: ProcessSample) {
         coordinator.updatePreferences { prefs in
-            guard !prefs.enrolledAgents.contains(where: {
-                $0.processName.caseInsensitiveCompare(sample.name) == .orderedSame &&
-                $0.bundleIdentifier == sample.bundleIdentifier
+            let bundleID = sample.bundleIdentifier.flatMap { $0.isEmpty ? nil : $0 }
+            guard !prefs.enrolledAgents.contains(where: { agent in
+                if let bundleID { return agent.bundleIdentifier == bundleID }
+                return agent.bundleIdentifier?.isEmpty != false && agent.matches(sample)
             }) else { return }
 
             prefs.enrolledAgents.append(
                 EnrolledAgent(
                     displayName: sample.name,
                     processName: sample.name,
-                    bundleIdentifier: sample.bundleIdentifier,
+                    bundleIdentifier: bundleID,
                     isEnabled: true
                 )
             )
@@ -275,6 +281,11 @@ public final class PulseKeyStore {
             searchText: searchText,
             includeHelpers: includeHelpers
         )
+    }
+
+    func setConsoleVisible(_ isVisible: Bool, on surface: LiveConsoleSurface) {
+        isConsoleVisible = coordinator.setLiveConsoleVisible(isVisible, on: surface)
+        if !isConsoleVisible && !liveConsoleCards.isEmpty { liveConsoleCards.removeAll() }
     }
 
     func setProcessPickerVisible(_ isVisible: Bool) {

@@ -4,6 +4,7 @@ import SwiftUI
 
 enum PulseKeyTab: String, CaseIterable, Identifiable {
     case agents = "Agents"
+    case live = "Live"
     case guardRules = "Guard"
     case hardware = "Hardware"
 
@@ -12,13 +13,14 @@ enum PulseKeyTab: String, CaseIterable, Identifiable {
 
 struct PulseKeyPopoverView: View {
     let store: PulseKeyStore
+    let onPopOut: () -> Void
     @State private var selectedTab: PulseKeyTab = .agents
     @State private var showProcessPicker = false
     @State private var isWindowVisible = false
 
     var body: some View {
         VStack(spacing: 10) {
-            HardwareHeaderBar(store: store, isVisible: isWindowVisible)
+            HardwareHeaderBar(store: store, isVisible: isWindowVisible, onPopOut: onPopOut)
 
             ECGStripView(
                 pulse: store.latestPulse,
@@ -42,18 +44,24 @@ struct PulseKeyPopoverView: View {
                 switch selectedTab {
                 case .agents:
                     AgentsTabView(store: store, showProcessPicker: $showProcessPicker)
+                case .live:
+                    LiveConsoleView(store: store, isVisible: isWindowVisible)
                 case .guardRules:
                     GuardTabView(store: store)
                 case .hardware:
                     HardwareTabView(store: store)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 230, maxHeight: 270, alignment: .top)
+            .frame(height: 320, alignment: .top)
+            .frame(maxWidth: .infinity)
         }
         .padding(12)
-        .frame(width: 340)
+        .frame(width: 440)
         .background(.ultraThinMaterial)
-        .background(PopoverWindowVisibility(isVisible: $isWindowVisible))
+        .background(WindowVisibility { visible in
+            store.setConsoleVisible(visible, on: .popover)
+            if isWindowVisible != visible { isWindowVisible = visible }
+        })
         .onChange(of: isWindowVisible && showProcessPicker) { _, isVisible in
             store.setProcessPickerVisible(isVisible)
         }
@@ -63,57 +71,10 @@ struct PulseKeyPopoverView: View {
     }
 }
 
-// MenuBarExtra can keep its SwiftUI content mounted after hiding the window.
-private struct PopoverWindowVisibility: NSViewRepresentable {
-    @Binding var isVisible: Bool
-
-    func makeNSView(context: Context) -> WindowObserver {
-        WindowObserver()
-    }
-
-    func updateNSView(_ view: WindowObserver, context: Context) {
-        view.onChange = { visible in
-            if isVisible != visible {
-                isVisible = visible
-            }
-        }
-        view.updateVisibility()
-    }
-
-    final class WindowObserver: NSView {
-        var onChange: ((Bool) -> Void)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            let center = NotificationCenter.default
-            center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
-            if let window {
-                center.addObserver(
-                    self,
-                    selector: #selector(windowOcclusionChanged(_:)),
-                    name: NSWindow.didChangeOcclusionStateNotification,
-                    object: window
-                )
-            }
-            updateVisibility()
-        }
-
-        @objc private func windowOcclusionChanged(_ notification: Notification) {
-            updateVisibility()
-        }
-
-        func updateVisibility() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                onChange?(window?.isVisible == true && window?.occlusionState.contains(.visible) == true)
-            }
-        }
-    }
-}
-
 private struct HardwareHeaderBar: View {
     let store: PulseKeyStore
     let isVisible: Bool
+    let onPopOut: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -145,6 +106,12 @@ private struct HardwareHeaderBar: View {
                 .controlSize(.small)
                 .tint(.orange)
             }
+
+            Button(action: onPopOut) {
+                Label("弹出悬浮窗", systemImage: "macwindow.on.rectangle")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
 
             Button {
                 NSApplication.shared.terminate(nil)
@@ -501,6 +468,38 @@ private struct HardwareTabView: View {
     let store: PulseKeyStore
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView {
+                settings
+            }
+            Divider()
+            HStack(spacing: 8) {
+                Button("测试峰值") {
+                    store.triggerPeakTest()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("测试双轨心电") {
+                    store.triggerDualLaneTest()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("预览 HYD + SOL，持续 8 秒")
+
+                Button("测试高危闸门") {
+                    store.triggerGateSelfTest()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Picker(
@@ -609,31 +608,6 @@ private struct HardwareTabView: View {
                     in: 500...2500,
                     step: 100
                 )
-            }
-
-            Spacer(minLength: 2)
-
-            HStack(spacing: 8) {
-                Button("测试峰值") {
-                    store.triggerPeakTest()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button("测试双轨心电") {
-                    store.triggerDualLaneTest()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("预览 HYD + SOL，持续 8 秒")
-
-                Button("测试高危闸门") {
-                    store.triggerGateSelfTest()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Spacer()
             }
         }
         .padding(.vertical, 2)

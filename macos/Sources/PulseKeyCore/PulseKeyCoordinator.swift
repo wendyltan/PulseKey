@@ -51,6 +51,7 @@ public struct CoordinatorSnapshot: Sendable {
     public let availablePorts: [SerialPortDescriptor]
     public let liveSamples: [ProcessSample]
     public let agentStatuses: [AgentLiveStatus]
+    public let liveConsoleCards: [LiveConsoleCard]
     public let latestPulse: PulseMessage
     public let laneAgentIDs: [UUID]
     public let frozenTargets: [FrozenTarget]
@@ -75,6 +76,7 @@ public struct CoordinatorSnapshot: Sendable {
                     current.state == previous.state &&
                     current.statusDetail == previous.statusDetail
             } &&
+            liveConsoleCards == other.liveConsoleCards &&
             latestPulse == other.latestPulse &&
             laneAgentIDs == other.laneAgentIDs &&
             frozenTargets == other.frozenTargets &&
@@ -93,6 +95,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let refreshLock = NSLock()
     private let queue = DispatchQueue(label: "com.pulsekey.coordinator", qos: .userInitiated)
 
     private let preferencesStore: PreferencesStore
@@ -107,6 +110,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private let focusEngine: FocusJumpEngine
     private let t3MetadataReader: T3MetadataReader
     private var t3MetadataPoll = T3MetadataPoll()
+    private var liveConsolePoll = LiveConsolePoll()
 
     private var preferences: PulseKeyPreferences
     private var connection: SerialConnection?
@@ -136,6 +140,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var sampleTimer: DispatchSourceTimer?
     private var idleProcessPolls = 0
     private var isProcessPickerVisible = false
+    private var liveConsoleCards: [LiveConsoleCard] = []
     private var gateServer: GateSocketServer?
     private let socketPath: String
     private let handshakePingDelay: TimeInterval
@@ -192,9 +197,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences)
-        if oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled {
-            updateHeartbeatAudioLocked()
-        }
+        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled
         let snapshotPrefs = preferences
         if oldHW.brightness != snapshotPrefs.hardware.brightness ||
             oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
@@ -204,6 +207,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
         lock.unlock()
 
+        if audioChanged {
+            syncHeartbeatAudio()
+        }
         preferencesStore.save(snapshotPrefs)
         if sendConfig {
             sendHardwareConfig(newHardware)
@@ -222,9 +228,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         let oldHW = preferences.hardware
         mutate(&preferences.hardware)
-        if oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled {
-            updateHeartbeatAudioLocked()
-        }
+        let audioChanged = oldHW.audioBeepEnabled != preferences.hardware.audioBeepEnabled
         let snapshotPrefs = preferences
         if oldHW.brightness != snapshotPrefs.hardware.brightness ||
             oldHW.rgbEnabled != snapshotPrefs.hardware.rgbEnabled ||
@@ -234,6 +238,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
         lock.unlock()
 
+        if audioChanged {
+            syncHeartbeatAudio()
+        }
         preferencesStore.save(snapshotPrefs)
         if sendConfig {
             sendHardwareConfig(newHardware)
@@ -281,12 +288,13 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         pulseTimer = pTimer
         sampleTimer = sTimer
-        updateHeartbeatAudioLocked()
         idleProcessPolls = 0
         updatePulseTimerLocked()
         pTimer.resume()
         sTimer.resume()
         lock.unlock()
+
+        syncHeartbeatAudio()
     }
 
     public func stop() {
@@ -296,6 +304,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         let server = gateServer
         let conn = connection
         let pingTask = handshakePingTask
+        let oldAudio = heartbeatAudio
         pulseTimer = nil
         pulseIntervalMs = nil
         sampleTimer = nil
@@ -307,6 +316,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         wasConnectedForUnplugFreeze = false
         lock.unlock()
 
+        _ = oldAudio
         pingTask?.cancel()
         pTimer?.cancel()
         sTimer?.cancel()
@@ -341,6 +351,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             availablePorts: availablePorts,
             liveSamples: liveSamples,
             agentStatuses: agentStatuses,
+            liveConsoleCards: liveConsoleCards,
             latestPulse: latestPulse,
             laneAgentIDs: laneAgentIDs,
             frozenTargets: freezeController.frozenTargets,
@@ -462,9 +473,46 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     public func refreshProcessesAndTelemetry() {
+        refreshLock.lock()
         let samples = processSampler.sampleProcesses()
         let now = Date()
         let sampleTime = DispatchTime.now()
+
+        let preSnapshot = lock.withLock {
+            (prefs: preferences, isFrozen: freezeController.isFrozen)
+        }
+        let policy = ExclusionPolicy(userExclusions: preSnapshot.prefs.userExclusions)
+        let isT3Eligible = ProcessRadar.isT3Eligible(
+            enrolledAgents: preSnapshot.prefs.enrolledAgents,
+            samples: samples,
+            isSystemFrozen: preSnapshot.isFrozen,
+            exclusionPolicy: policy
+        )
+
+        let threadPlan = lock.withLock {
+            t3MetadataPoll.prepareRead(isEligible: isT3Eligible, now: sampleTime)
+        }
+        let updatedThreads = threadPlan.shouldRead ? t3MetadataReader.readRunningThreads() : nil
+        let threads = lock.withLock {
+            guard threadPlan.shouldRead else { return threadPlan.cached }
+            let currentEligible = ProcessRadar.isT3Eligible(
+                enrolledAgents: preferences.enrolledAgents,
+                samples: samples,
+                isSystemFrozen: freezeController.isFrozen,
+                exclusionPolicy: ExclusionPolicy(userExclusions: preferences.userExclusions)
+            )
+            return t3MetadataPoll.commit(updatedThreads, isEligible: currentEligible)
+        }
+
+        let detailPlan = lock.withLock {
+            liveConsolePoll.prepareRead(threads: threads, now: sampleTime)
+        }
+        let updatedDetails = detailPlan.shouldRead ? t3MetadataReader.readLiveDetails(for: threads) : nil
+        let details = lock.withLock {
+            detailPlan.shouldRead
+                ? liveConsolePoll.commit(updatedDetails, threads: threads)
+                : detailPlan.cached
+        }
 
         lock.lock()
         let prefs = preferences
@@ -476,20 +524,23 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             }
         }
         liveSamples = samples
-        let policy = ExclusionPolicy(userExclusions: prefs.userExclusions)
+        let currentPolicy = ExclusionPolicy(userExclusions: prefs.userExclusions)
         let isFrozen = freezeController.isFrozen
-        let (statuses, threads) = radar.evaluate(
+        let (statuses, evaluatedThreads) = radar.evaluate(
             enrolledAgents: prefs.enrolledAgents,
             samples: samples,
             isSystemFrozen: isFrozen,
-            exclusionPolicy: policy,
-            now: now
-        ) { isT3Eligible in
-            t3MetadataPoll.update(isEligible: isT3Eligible, now: sampleTime) {
-                t3MetadataReader.readRunningThreads()
-            }
+            exclusionPolicy: currentPolicy,
+            now: now,
+            includeConsole: liveConsolePoll.isVisible
+        ) { eligible in
+            eligible ? threads : []
         }
         agentStatuses = statuses
+        if liveConsolePoll.isVisible {
+            liveConsoleCards = radar.liveConsoleCards(statuses: statuses, threads: evaluatedThreads, details: details)
+        }
+
         let telemetry = radar.buildTelemetry(
             statuses: statuses,
             isSystemFrozen: isFrozen,
@@ -497,7 +548,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             activeGateRule: gate?.ruleID,
             testPeak: telemetryTest?.mode == .peak,
             testDual: telemetryTest?.mode == .dual,
-            t3Threads: threads
+            t3Threads: evaluatedThreads
         )
         let pulse = laneAgentIDs == telemetry.laneAgentIDs
             ? telemetry.pulse.preservingPhase(from: latestPulse, clockMilliseconds: PulseKeyProtocol.ecgClockMilliseconds)
@@ -508,9 +559,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             encodedPulse = nil
         }
         updatePulseTimerLocked()
-        updateHeartbeatAudioLocked()
         lock.unlock()
+        refreshLock.unlock()
 
+        syncHeartbeatAudio()
         notifySnapshot()
     }
 
@@ -525,6 +577,22 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                 self?.refreshProcessesAndTelemetry()
             }
         }
+    }
+
+    @discardableResult
+    public func setLiveConsoleVisible(_ visible: Bool, on surface: LiveConsoleSurface) -> Bool {
+        let (wasVisible, isVisible) = lock.withLock {
+            let wasVisible = liveConsolePoll.isVisible
+            liveConsolePoll.setVisible(visible, on: surface)
+            if wasVisible && !liveConsolePoll.isVisible { liveConsoleCards.removeAll() }
+            return (wasVisible, liveConsolePoll.isVisible)
+        }
+        if isVisible && !wasVisible {
+            queue.async { [weak self] in self?.refreshProcessesAndTelemetry() }
+        } else if wasVisible && !isVisible {
+            notifySnapshot()
+        }
+        return isVisible
     }
 
     private func pollSystem() {
@@ -782,7 +850,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                     reason: "Failed to transmit gate request to PulseKey"
                 )
             )
-            handleUnexpectedDisconnect()
+            handleUnexpectedDisconnect(expectedConnection: conn)
             return
         }
 
@@ -799,6 +867,22 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
         switch message {
         case .hello(let hello):
+            let wasFrozen = freezeController.isFrozen
+            let resumeSamples = wasFrozen ? processSampler.sampleProcesses() : nil
+            let boundMACBefore: String? = lock.withLock {
+                if preferences.hardware.boundDeviceMAC == nil || preferences.hardware.boundDeviceMAC?.isEmpty == true {
+                    preferences.hardware.boundDeviceMAC = hello.mac
+                }
+                return preferences.hardware.boundDeviceMAC
+            }
+            let resumed = (wasFrozen && resumeSamples != nil)
+                ? freezeController.resumeOnVerifiedReconnect(
+                    incomingMAC: hello.mac,
+                    boundMAC: boundMACBefore,
+                    samples: resumeSamples!
+                )
+                : nil
+
             lock.lock()
             let pingTask = handshakePingTask
             handshakePingTask = nil
@@ -806,26 +890,18 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             wasConnectedForUnplugFreeze = true
             connectedMAC = hello.mac
             connectedFirmware = hello.fw
-            if preferences.hardware.boundDeviceMAC == nil || preferences.hardware.boundDeviceMAC?.isEmpty == true {
-                preferences.hardware.boundDeviceMAC = hello.mac
+            if let resumed {
+                lastEventNote = "Verified \(hello.mac); resumed \(resumed.affectedPGIDs.count) group(s)"
+            } else {
+                lastEventNote = "Handshake ok (\(hello.fw))"
             }
-            let boundMAC = preferences.hardware.boundDeviceMAC
             let prefsSnapshot = preferences
+            updatePulseTimerLocked()
             lock.unlock()
 
             pingTask?.cancel()
             preferencesStore.save(prefsSnapshot)
             sendHardwareConfig(prefsSnapshot.hardware)
-            if freezeController.isFrozen,
-               let resumed = freezeController.resumeOnVerifiedReconnect(
-                incomingMAC: hello.mac,
-                boundMAC: boundMAC,
-                samples: processSampler.sampleProcesses()
-            ) {
-                setEventNote("Verified \(hello.mac); resumed \(resumed.affectedPGIDs.count) group(s)")
-            } else {
-                setEventNote("Handshake ok (\(hello.fw))")
-            }
             refreshProcessesAndTelemetry()
 
         case .button(let btn):
@@ -1000,19 +1076,46 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
     }
 
-    private func updateHeartbeatAudioLocked() {
-        guard sampleTimer != nil,
-              let rhythm = HeartbeatRhythm(enabled: preferences.hardware.audioBeepEnabled, pulse: latestPulse) else {
-            heartbeatAudio = nil
-            return
+    private func syncHeartbeatAudio() {
+        var oldAudio: HeartbeatAudioEngine?
+        let needsCreate: Bool = lock.withLock {
+            guard sampleTimer != nil,
+                  let rhythm = HeartbeatRhythm(enabled: preferences.hardware.audioBeepEnabled, pulse: latestPulse) else {
+                oldAudio = heartbeatAudio
+                heartbeatAudio = nil
+                return false
+            }
+            if let existing = heartbeatAudio {
+                existing.update(rhythm)
+                return false
+            }
+            return true
         }
-        if heartbeatAudio == nil {
-            heartbeatAudio = HeartbeatAudioEngine(queue: queue) { [weak self] in
-                guard let self else { return }
-                self.lock.withLock { self.heartbeatAudio?.tick() }
+        _ = oldAudio
+        oldAudio = nil
+
+        guard needsCreate else { return }
+
+        let created = HeartbeatAudioEngine(queue: queue) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.heartbeatAudio?.tick() }
+        }
+        var discarded: HeartbeatAudioEngine?
+        lock.withLock {
+            guard sampleTimer != nil,
+                  let rhythm = HeartbeatRhythm(enabled: preferences.hardware.audioBeepEnabled, pulse: latestPulse) else {
+                discarded = created
+                return
+            }
+            if let existing = heartbeatAudio {
+                existing.update(rhythm)
+                discarded = created
+            } else {
+                heartbeatAudio = created
+                created?.update(rhythm)
             }
         }
-        heartbeatAudio?.update(rhythm)
+        _ = discarded
     }
 
     private func sendHardwareConfig(_ hw: HardwareConfig) {
