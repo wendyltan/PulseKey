@@ -182,6 +182,26 @@ public final class ProcessRadar: @unchecked Sendable {
                  exclusionPolicy: exclusionPolicy, now: now, readT3Threads: { _ in [] }).statuses
     }
 
+    static func isT3Eligible(
+        enrolledAgents: [EnrolledAgent],
+        samples: [ProcessSample],
+        isSystemFrozen: Bool,
+        exclusionPolicy: ExclusionPolicy
+    ) -> Bool {
+        guard !isSystemFrozen else { return false }
+        let enabled = enrolledAgents.filter(\.isEnabled)
+        guard !enabled.isEmpty else { return false }
+        let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
+        let hostPIDs = enrolledHostPIDs(enabled, samples: samples, childrenByPPID: childrenByPPID)
+        return enabled.contains { agent in
+            guard agent.isT3Code else { return false }
+            return samples.contains {
+                (agent.hasBundleIdentifier || !hostPIDs.contains($0.pid)) &&
+                    agent.matches($0) && !exclusionPolicy.isProtected($0) && !$0.isStopped
+            }
+        }
+    }
+
     func evaluate(
         enrolledAgents: [EnrolledAgent],
         samples: [ProcessSample],

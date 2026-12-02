@@ -51,22 +51,40 @@ struct LiveConsolePoll {
         }
     }
 
-    mutating func update(
-        threads: [T3ActiveThread], now: DispatchTime,
-        read: ([T3ActiveThread]) -> [T3ThreadDetail]?
-    ) -> [T3ThreadDetail] {
+    mutating func prepareRead(
+        threads: [T3ActiveThread], now: DispatchTime
+    ) -> (shouldRead: Bool, cached: [T3ThreadDetail]) {
+        guard isVisible, !threads.isEmpty else {
+            details.removeAll()
+            return (false, [])
+        }
+        if now >= nextRead {
+            nextRead = now + .seconds(1)
+            return (true, details)
+        }
+        let active = Set(threads.map(\.runKey))
+        details.removeAll { !active.contains($0.key) }
+        return (false, details)
+    }
+
+    mutating func commit(_ updated: [T3ThreadDetail]?, threads: [T3ActiveThread]) -> [T3ThreadDetail] {
         guard isVisible, !threads.isEmpty else {
             details.removeAll()
             return []
         }
-
-        if now >= nextRead {
-            nextRead = now + .seconds(1)
-            if let updated = read(threads) { details = updated }
-        }
+        if let updated { details = updated }
         let active = Set(threads.map(\.runKey))
         details.removeAll { !active.contains($0.key) }
         return details
+    }
+
+    mutating func update(
+        threads: [T3ActiveThread], now: DispatchTime,
+        read: ([T3ActiveThread]) -> [T3ThreadDetail]?
+    ) -> [T3ThreadDetail] {
+        let plan = prepareRead(threads: threads, now: now)
+        guard plan.shouldRead else { return plan.cached }
+        return commit(read(threads), threads: threads)
     }
 }
 

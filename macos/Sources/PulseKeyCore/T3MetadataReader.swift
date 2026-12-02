@@ -267,22 +267,37 @@ struct T3MetadataPoll {
     private var threads: [T3ActiveThread] = []
     private var nextRead = DispatchTime(uptimeNanoseconds: 0)
 
+    mutating func prepareRead(isEligible: Bool, now: DispatchTime) -> (shouldRead: Bool, cached: [T3ActiveThread]) {
+        guard isEligible else {
+            threads = []
+            nextRead = now
+            return (false, [])
+        }
+        if now >= nextRead {
+            nextRead = now + .seconds(1)
+            return (true, threads)
+        }
+        return (false, threads)
+    }
+
+    mutating func commit(_ updated: [T3ActiveThread]?, isEligible: Bool) -> [T3ActiveThread] {
+        guard isEligible else {
+            threads = []
+            return []
+        }
+        if let updated {
+            threads = updated
+        }
+        return threads
+    }
+
     mutating func update(
         isEligible: Bool,
         now: DispatchTime,
         read: () -> [T3ActiveThread]?
     ) -> [T3ActiveThread] {
-        guard isEligible else {
-            threads = []
-            nextRead = now
-            return []
-        }
-        if now >= nextRead {
-            nextRead = now + .seconds(1)
-            if let updated = read() {
-                threads = updated
-            }
-        }
-        return threads
+        let plan = prepareRead(isEligible: isEligible, now: now)
+        guard plan.shouldRead else { return plan.cached }
+        return commit(read(), isEligible: isEligible)
     }
 }
