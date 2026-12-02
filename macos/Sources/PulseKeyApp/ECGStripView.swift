@@ -5,6 +5,8 @@ import SwiftUI
 struct ECGStripView: View {
     let pulse: PulseMessage
     let activeGate: ActiveGateSession?
+    let isVisible: Bool
+    let isHardwareOnline: Bool
     let onFocusJump: () -> Void
     let onGateLocalDecision: (GateDecision) -> Void
 
@@ -17,7 +19,7 @@ struct ECGStripView: View {
                         .strokeBorder(traceColor.opacity(0.28), lineWidth: 1)
                 )
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            TimelineView(.animation(minimumInterval: frameInterval, paused: !isVisible)) { timeline in
                 Canvas { context, size in
                     drawGrid(in: &context, size: size)
                     drawPhosphorECG(
@@ -102,6 +104,10 @@ struct ECGStripView: View {
         .frame(height: 64)
     }
 
+    private var frameInterval: TimeInterval {
+        isHardwareOnline && pulse.state != .idle && pulse.state != .frozen ? 1.0 / 15.0 : 1.0 / 10.0
+    }
+
     private var traceColor: Color {
         if activeGate != nil {
             return Color(red: 0.94, green: 0.27, blue: 0.27)
@@ -138,6 +144,8 @@ struct ECGStripView: View {
     }
 
     private func drawPhosphorECG(in context: inout GraphicsContext, size: CGSize, time: TimeInterval) {
+        guard size.width > 0 else { return }
+        let color = traceColor
         let midY = size.height * 0.54
         let amplitude = CGFloat(pulse.amp) * (size.height * 0.34)
         let beatsPerSecond = Double(pulse.bpm) / 60.0
@@ -146,6 +154,7 @@ struct ECGStripView: View {
 
         let segments = 120
         let dx = sweepWidth / CGFloat(segments)
+        var y0 = midY
 
         for i in 1...segments {
             let x0 = CGFloat(i - 1) * dx
@@ -154,10 +163,7 @@ struct ECGStripView: View {
             let dist = (headX - x1 >= 0) ? (headX - x1) : (sweepWidth + headX - x1)
             let fade = max(0.08, 1.0 - Double(dist / (sweepWidth * 0.88)))
 
-            let phase0 = (Double(x0) / 88.0 * beatsPerSecond + time * 0.0).truncatingRemainder(dividingBy: 1.0)
-            let phase1 = (Double(x1) / 88.0 * beatsPerSecond + time * 0.0).truncatingRemainder(dividingBy: 1.0)
-
-            let y0 = midY - CGFloat(ecgSample(phase: phase0, state: pulse.state)) * amplitude
+            let phase1 = (Double(x1) / 88.0 * beatsPerSecond).truncatingRemainder(dividingBy: 1.0)
             let y1 = midY - CGFloat(ecgSample(phase: phase1, state: pulse.state)) * amplitude
 
             var seg = Path()
@@ -166,14 +172,15 @@ struct ECGStripView: View {
 
             context.stroke(
                 seg,
-                with: .color(traceColor.opacity(fade * 0.28)),
+                with: .color(color.opacity(fade * 0.28)),
                 style: StrokeStyle(lineWidth: 3.6, lineCap: .round)
             )
             context.stroke(
                 seg,
-                with: .color(traceColor.opacity(fade)),
+                with: .color(color.opacity(fade)),
                 style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
             )
+            y0 = y1
         }
 
         // Bright phosphor sweep head dot.

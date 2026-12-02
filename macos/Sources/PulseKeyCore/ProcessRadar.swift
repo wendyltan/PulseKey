@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 /// OS-level process sampling interface (zero proxy/MITM/client modification).
@@ -6,11 +7,41 @@ public protocol ProcessSampler: Sendable {
     func sampleProcesses() -> [ProcessSample]
 }
 
-/// Combines `NSRunningApplication` metadata with lightweight `ps` CPU/PGID/state sampling.
-public struct MacOSProcessSampler: ProcessSampler {
-    public init() {}
+struct ProcessCPUReading {
+    let startSeconds: UInt64
+    let startMicroseconds: UInt64
+    let totalTicks: UInt64
+    let uptimeNanoseconds: UInt64
+
+    func percent(since previous: Self?, nanosecondsPerTick: Double) -> Double {
+        guard let previous,
+              startSeconds == previous.startSeconds,
+              startMicroseconds == previous.startMicroseconds,
+              totalTicks >= previous.totalTicks,
+              uptimeNanoseconds > previous.uptimeNanoseconds else { return 0 }
+
+        let cpuNanoseconds = Double(totalTicks - previous.totalTicks) * nanosecondsPerTick
+        let elapsedNanoseconds = Double(uptimeNanoseconds - previous.uptimeNanoseconds)
+        return 100 * cpuNanoseconds / elapsedNanoseconds
+    }
+}
+
+/// Combines NSWorkspace app metadata with native BSD process and task counters.
+public final class MacOSProcessSampler: ProcessSampler, @unchecked Sendable {
+    private let lock = NSLock()
+    private let nanosecondsPerTick: Double
+    private var previousReadings: [Int32: ProcessCPUReading] = [:]
+
+    public init() {
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        nanosecondsPerTick = Double(timebase.numer) / Double(timebase.denom)
+    }
 
     public func sampleProcesses() -> [ProcessSample] {
+        lock.lock()
+        defer { lock.unlock() }
+
         var appByPID: [Int32: (name: String, bundleID: String?, path: String?)] = [:]
         for app in NSWorkspace.shared.runningApplications {
             let pid = app.processIdentifier
@@ -19,81 +50,97 @@ public struct MacOSProcessSampler: ProcessSampler {
             appByPID[pid] = (name, app.bundleIdentifier, app.executableURL?.path)
         }
 
-        let psOutput = runPS()
+        let pids = Self.runningPIDs()
+        let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let shortBSDSize = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+        let taskSize = Int32(MemoryLayout<proc_taskinfo>.size)
+        var pathBuffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN)) // PROC_PIDPATHINFO_MAXSIZE
         var samples: [ProcessSample] = []
-        var seenPIDs = Set<Int32>()
+        samples.reserveCapacity(pids.count)
+        var readings: [Int32: ProcessCPUReading] = [:]
+        readings.reserveCapacity(pids.count)
 
-        for rawLine in psOutput.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            // Columns: pid pgid ppid %cpu stat comm...
-            let parts = line.split(maxSplits: 5, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-            guard parts.count >= 6,
-                  let pid = Int32(parts[0]),
-                  let pgid = Int32(parts[1]),
-                  let ppid = Int32(parts[2]) else {
-                continue
+        for pid in pids {
+            var bsd = proc_bsdinfo()
+            let hasFullBSDInfo = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize
+            if !hasFullBSDInfo {
+                // A short record preserves tree and group membership across UIDs without privileged task access.
+                var short = proc_bsdshortinfo()
+                guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &short, shortBSDSize) == shortBSDSize else {
+                    continue
+                }
+                bsd.pbi_pgid = short.pbsi_pgid
+                bsd.pbi_ppid = short.pbsi_ppid
+                bsd.pbi_status = short.pbsi_status
+                bsd.pbi_comm = short.pbsi_comm
             }
-            let cpu = Double(parts[3]) ?? 0.0
-            let stat = String(parts[4])
-            let rawComm = String(parts[5])
-            let baseComm = URL(fileURLWithPath: rawComm).lastPathComponent
-            let appInfo = appByPID[pid]
+            let app = appByPID.removeValue(forKey: pid)
 
-            let isStopped = stat.contains("T")
-            let name = appInfo?.name ?? baseComm
-            samples.append(
-                ProcessSample(
-                    pid: pid,
-                    pgid: pgid,
-                    ppid: ppid,
-                    name: name,
-                    bundleIdentifier: appInfo?.bundleID,
-                    executablePath: appInfo?.path ?? rawComm,
-                    cpuPercent: cpu,
-                    isStopped: isStopped,
-                    isGUIApp: appInfo != nil
+            var task = proc_taskinfo()
+            var cpu = 0.0
+            if hasFullBSDInfo, proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, taskSize) == taskSize {
+                let reading = ProcessCPUReading(
+                    startSeconds: bsd.pbi_start_tvsec,
+                    startMicroseconds: bsd.pbi_start_tvusec,
+                    totalTicks: task.pti_total_user + task.pti_total_system,
+                    uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds
                 )
-            )
-            seenPIDs.insert(pid)
-        }
+                cpu = reading.percent(since: previousReadings[pid], nanosecondsPerTick: nanosecondsPerTick)
+                readings[pid] = reading
+            }
 
-        // Ensure GUI apps absent from ps snapshot (rare race) still appear.
-        for (pid, appInfo) in appByPID where !seenPIDs.contains(pid) {
-            samples.append(
-                ProcessSample(
-                    pid: pid,
-                    pgid: pid,
-                    ppid: 1,
-                    name: appInfo.name,
-                    bundleIdentifier: appInfo.bundleID,
-                    executablePath: appInfo.path,
-                    cpuPercent: 0,
-                    isStopped: false,
-                    isGUIApp: true
-                )
-            )
+            let path = app?.path ?? pathBuffer.withUnsafeMutableBufferPointer { buffer -> String? in
+                guard proc_pidpath(pid, buffer.baseAddress, UInt32(buffer.count)) > 0,
+                      let base = buffer.baseAddress else { return nil }
+                return String(validatingCString: base)
+            }
+            let name = app?.name ?? path.map { ($0 as NSString).lastPathComponent } ?? Self.processName(bsd)
+            samples.append(ProcessSample(
+                pid: pid,
+                pgid: Int32(bitPattern: bsd.pbi_pgid),
+                ppid: Int32(bitPattern: bsd.pbi_ppid),
+                name: name,
+                bundleIdentifier: app?.bundleID,
+                executablePath: path,
+                cpuPercent: cpu,
+                isStopped: bsd.pbi_status == UInt32(SSTOP),
+                isGUIApp: app != nil
+            ))
         }
+        previousReadings = readings
 
+        // Keep a GUI app visible if it raced the PID scan, with no verified group to signal.
+        for (pid, app) in appByPID.sorted(by: { $0.key < $1.key }) {
+            samples.append(ProcessSample(
+                pid: pid, pgid: 0, ppid: 1, name: app.name,
+                bundleIdentifier: app.bundleID, executablePath: app.path, isGUIApp: true
+            ))
+        }
         return samples
     }
 
-    private func runPS() -> String {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axo", "pid=,pgid=,ppid=,%cpu=,stat=,comm="]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return String(data: data, encoding: .utf8) ?? ""
-        } catch {
-            return ""
+    private static func runningPIDs() -> [Int32] {
+        let estimatedCount = proc_listallpids(nil, 0)
+        guard estimatedCount > 0 else { return [] }
+        var pids = [Int32](repeating: 0, count: Int(estimatedCount) + 32)
+        while true {
+            let count = pids.withUnsafeMutableBytes { buffer in
+                proc_listallpids(buffer.baseAddress, Int32(buffer.count))
+            }
+            guard count > 0 else { return [] }
+            if count < pids.count {
+                return pids.prefix(Int(count)).filter { $0 > 0 }.sorted()
+            }
+            pids = [Int32](repeating: 0, count: pids.count * 2)
         }
+    }
+
+    private static func processName(_ bsd: proc_bsdinfo) -> String {
+        func decode<T>(_ field: T) -> String {
+            withUnsafeBytes(of: field) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        }
+        let name = decode(bsd.pbi_name)
+        return name.isEmpty ? decode(bsd.pbi_comm) : name
     }
 }
 
@@ -119,6 +166,7 @@ public final class ProcessRadar: @unchecked Sendable {
         exclusionPolicy: ExclusionPolicy,
         now: Date = Date()
     ) -> [AgentLiveStatus] {
+        guard enrolledAgents.contains(where: \.isEnabled) else { return [] }
         var statuses: [AgentLiveStatus] = []
 
         lock.lock()

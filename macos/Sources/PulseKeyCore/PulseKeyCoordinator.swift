@@ -56,6 +56,30 @@ public struct CoordinatorSnapshot: Sendable {
     public let activeGate: ActiveGateSession?
     public let lastFocusResult: FocusJumpResult?
     public let lastEventNote: String?
+
+    fileprivate func matchesDisplay(_ other: Self, showingProcessPicker: Bool) -> Bool {
+        connectionStatus == other.connectionStatus &&
+            connectedPortPath == other.connectedPortPath &&
+            deviceMAC == other.deviceMAC &&
+            firmwareVersion == other.firmwareVersion &&
+            boardFPS == other.boardFPS &&
+            availablePorts == other.availablePorts &&
+            (!showingProcessPicker || liveSamples == other.liveSamples) &&
+            agentStatuses.elementsEqual(other.agentStatuses) { current, previous in
+                // Activity timestamps are for focus priority, not a displayed value.
+                current.agent == previous.agent &&
+                    current.matchingPIDs == previous.matchingPIDs &&
+                    current.matchingPGIDs == previous.matchingPGIDs &&
+                    current.totalCPUPercent == previous.totalCPUPercent &&
+                    current.state == previous.state &&
+                    current.statusDetail == previous.statusDetail
+            } &&
+            latestPulse == other.latestPulse &&
+            frozenTargets == other.frozenTargets &&
+            activeGate == other.activeGate &&
+            lastFocusResult == other.lastFocusResult &&
+            lastEventNote == other.lastEventNote
+    }
 }
 
 /// Thread-safe core coordinator managing serial I/O, hotplug, radar, soft-freeze, focus jump, and gate socket.
@@ -89,16 +113,21 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var liveSamples: [ProcessSample] = []
     private var agentStatuses: [AgentLiveStatus] = []
     private var latestPulse: PulseMessage
+    private var encodedPulse: Data?
     private var testPeakUntil: Date?
     private var pendingGate: PendingGateEntry?
     private var lastFocusResult: FocusJumpResult?
     private var lastEventNote: String?
 
     private var pulseTimer: DispatchSourceTimer?
+    private var pulseIntervalMs: Int?
     private var sampleTimer: DispatchSourceTimer?
+    private var idleProcessPolls = 0
+    private var isProcessPickerVisible = false
     private var gateServer: GateSocketServer?
     private let socketPath: String
     private let handshakePingDelay: TimeInterval
+    private var lastPublished: (snapshot: CoordinatorSnapshot, preferences: PulseKeyPreferences)?
 
     public var onSnapshotChanged: (@Sendable (CoordinatorSnapshot) -> Void)?
 
@@ -168,7 +197,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Updates hardware-only settings (sliders/toggles) without triggering `/bin/ps` on the caller thread.
+    /// Updates hardware-only settings (sliders/toggles) without a process scan.
     public func updateHardwarePreferences(_ mutate: (inout HardwareConfig) -> Void) {
         var sendConfig = false
         var newHardware = HardwareConfig()
@@ -214,26 +243,26 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             }
         }
 
-        // 15 Hz ECG telemetry + hotplug monitoring.
         let pTimer = DispatchSource.makeTimerSource(queue: queue)
-        pTimer.schedule(deadline: .now() + .milliseconds(66), repeating: .milliseconds(66))
+        pTimer.schedule(deadline: .distantFuture)
         pTimer.setEventHandler { [weak self] in
             self?.tickTelemetry()
         }
-        pTimer.resume()
 
-        // 1 Hz OS process sampling & port discovery.
+        // Keep USB hotplug detection independent of process sampling demand.
         let sTimer = DispatchSource.makeTimerSource(queue: queue)
-        sTimer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        sTimer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(100))
         sTimer.setEventHandler { [weak self] in
-            self?.refreshPortsAndAutoConnect()
-            self?.refreshProcessesAndTelemetry()
+            self?.pollSystem()
         }
-        sTimer.resume()
 
         lock.lock()
         pulseTimer = pTimer
         sampleTimer = sTimer
+        idleProcessPolls = 0
+        updatePulseTimerLocked()
+        pTimer.resume()
+        sTimer.resume()
         lock.unlock()
     }
 
@@ -245,6 +274,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         let conn = connection
         let pingTask = handshakePingTask
         pulseTimer = nil
+        pulseIntervalMs = nil
         sampleTimer = nil
         gateServer = nil
         connection = nil
@@ -263,7 +293,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     public func snapshot() -> CoordinatorSnapshot {
         lock.lock()
         defer { lock.unlock() }
+        return snapshotLocked()
+    }
 
+    private func snapshotLocked() -> CoordinatorSnapshot {
         let status: HardwareConnectionStatus
         if freezeController.isFrozen {
             status = .frozen
@@ -330,6 +363,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         connection = nil
         connectedPortPath = nil
         hasCompletedHandshake = false
+        updatePulseTimerLocked()
         wasConnectedForUnplugFreeze = false
         connectedMAC = nil
         connectedFirmware = nil
@@ -345,8 +379,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         conn.onLineReceived = { [weak self] line in
             self?.handleSerialLine(line)
         }
-        conn.onDisconnected = { [weak self] _ in
-            self?.handleUnexpectedDisconnect()
+        conn.onDisconnected = { [weak self, weak conn] _ in
+            guard let conn else { return }
+            self?.handleUnexpectedDisconnect(expectedConnection: conn)
         }
 
         do {
@@ -387,6 +422,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         connection = nil
         connectedPortPath = nil
         hasCompletedHandshake = false
+        updatePulseTimerLocked()
         wasConnectedForUnplugFreeze = false
         connectedMAC = nil
         connectedFirmware = nil
@@ -407,28 +443,66 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         lock.lock()
         let prefs = preferences
         let gate = pendingGate?.session
-        let peakUntil = testPeakUntil
+        if let peakUntil = testPeakUntil, peakUntil <= now {
+            testPeakUntil = nil
+        }
         liveSamples = samples
         let policy = ExclusionPolicy(userExclusions: prefs.userExclusions)
+        let isFrozen = freezeController.isFrozen
         let statuses = radar.evaluate(
             enrolledAgents: prefs.enrolledAgents,
             samples: samples,
-            isSystemFrozen: freezeController.isFrozen,
+            isSystemFrozen: isFrozen,
             exclusionPolicy: policy,
             now: now
         )
         agentStatuses = statuses
-        latestPulse = radar.buildPulseMessage(
+        let pulse = radar.buildPulseMessage(
             statuses: statuses,
-            isSystemFrozen: freezeController.isFrozen,
+            isSystemFrozen: isFrozen,
             hasActiveGate: gate != nil,
             activeGateRule: gate?.ruleID,
-            testPeakUntil: peakUntil,
+            testPeakUntil: testPeakUntil,
             now: now
         )
+        if latestPulse != pulse {
+            latestPulse = pulse
+            encodedPulse = nil
+        }
+        updatePulseTimerLocked()
         lock.unlock()
 
         notifySnapshot()
+    }
+
+    public func setProcessPickerVisible(_ isVisible: Bool) {
+        lock.lock()
+        let didOpen = isVisible && !isProcessPickerVisible
+        isProcessPickerVisible = isVisible
+        lock.unlock()
+
+        if didOpen {
+            queue.async { [weak self] in
+                self?.refreshProcessesAndTelemetry()
+            }
+        }
+    }
+
+    private func pollSystem() {
+        refreshPortsAndAutoConnect()
+
+        lock.lock()
+        idleProcessPolls += 1
+        let shouldSample = idleProcessPolls >= 3 || isProcessPickerVisible ||
+            preferences.enrolledAgents.contains(where: \.isEnabled) || testPeakUntil != nil
+        if shouldSample {
+            idleProcessPolls = 0
+        }
+        lock.unlock()
+
+        if shouldSample {
+            refreshProcessesAndTelemetry()
+        }
     }
 
     @discardableResult
@@ -680,11 +754,11 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             pingTask?.cancel()
             preferencesStore.save(prefsSnapshot)
             sendHardwareConfig(prefsSnapshot.hardware)
-            let latestSamples = processSampler.sampleProcesses()
-            if let resumed = freezeController.resumeOnVerifiedReconnect(
+            if freezeController.isFrozen,
+               let resumed = freezeController.resumeOnVerifiedReconnect(
                 incomingMAC: hello.mac,
                 boundMAC: boundMAC,
-                samples: latestSamples
+                samples: processSampler.sampleProcesses()
             ) {
                 setEventNote("Verified \(hello.mac); resumed \(resumed.affectedPGIDs.count) group(s)")
             } else {
@@ -757,9 +831,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
     }
 
-    private func handleUnexpectedDisconnect() {
+    private func handleUnexpectedDisconnect(expectedConnection: SerialConnection? = nil) {
         lock.lock()
-        guard let conn = connection else {
+        guard let conn = connection, expectedConnection == nil || conn === expectedConnection else {
             lock.unlock()
             return
         }
@@ -773,6 +847,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         connection = nil
         connectedPortPath = nil
         hasCompletedHandshake = false
+        updatePulseTimerLocked()
         wasConnectedForUnplugFreeze = false
         connectedMAC = nil
         connectedFirmware = nil
@@ -796,11 +871,11 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
 
         if shouldFreeze {
-            let latest = processSampler.sampleProcesses()
             let policy = ExclusionPolicy(userExclusions: exclusions)
+            let samples = enrolled.contains(where: \.isEnabled) ? processSampler.sampleProcesses() : []
             let result = freezeController.freezeOnUnplug(
                 enrolledAgents: enrolled,
-                samples: latest,
+                samples: samples,
                 exclusionPolicy: policy,
                 deviceMAC: mac
             )
@@ -821,18 +896,43 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         do {
             try targetConn.send(data)
         } catch {
-            handleUnexpectedDisconnect()
+            handleUnexpectedDisconnect(expectedConnection: targetConn)
+        }
+    }
+
+    private func updatePulseTimerLocked() {
+        guard let pulseTimer else { return }
+        let intervalMs: Int?
+        if hasCompletedHandshake && connection != nil {
+            intervalMs = latestPulse.state == .idle || latestPulse.state == .frozen ? 100 : 66
+        } else {
+            intervalMs = nil
+        }
+        guard intervalMs != pulseIntervalMs else { return }
+        pulseIntervalMs = intervalMs
+        if let intervalMs {
+            let interval = DispatchTimeInterval.milliseconds(intervalMs)
+            pulseTimer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(5))
+        } else {
+            pulseTimer.schedule(deadline: .distantFuture)
         }
     }
 
     private func tickTelemetry() {
         lock.lock()
-        let ready = (connection?.isOpen == true) && hasCompletedHandshake
-        let pulse = latestPulse
+        guard hasCompletedHandshake, let conn = connection, conn.isOpen else {
+            lock.unlock()
+            return
+        }
+        if encodedPulse == nil {
+            encodedPulse = try? ProtocolCodec.encodeLine(.pulse(latestPulse))
+        }
+        let data = encodedPulse
         lock.unlock()
 
-        guard ready else { return }
-        sendMessage(.pulse(pulse))
+        if let data {
+            send(data, over: conn)
+        }
     }
 
     private func sendHardwareConfig(_ hw: HardwareConfig) {
@@ -851,10 +951,14 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
         guard let conn, conn.isOpen else { return }
         guard let data = try? ProtocolCodec.encodeLine(message) else { return }
+        send(data, over: conn)
+    }
+
+    private func send(_ data: Data, over conn: SerialConnection) {
         do {
             try conn.send(data)
         } catch {
-            handleUnexpectedDisconnect()
+            handleUnexpectedDisconnect(expectedConnection: conn)
         }
     }
 
@@ -876,7 +980,25 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     }
 
     private func notifySnapshot() {
-        let snap = snapshot()
-        onSnapshotChanged?(snap)
+        queue.async { [weak self] in
+            self?.publishSnapshotIfChanged()
+        }
+    }
+
+    private func publishSnapshotIfChanged() {
+        guard let onSnapshotChanged else { return }
+        lock.lock()
+        let snap = snapshotLocked()
+        let prefs = preferences
+        let showingProcessPicker = isProcessPickerVisible
+        lock.unlock()
+
+        if let lastPublished,
+           prefs == lastPublished.preferences,
+           snap.matchesDisplay(lastPublished.snapshot, showingProcessPicker: showingProcessPicker) {
+            return
+        }
+        lastPublished = (snap, prefs)
+        onSnapshotChanged(snap)
     }
 }

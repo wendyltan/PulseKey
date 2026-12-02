@@ -31,7 +31,7 @@ public final class PulseKeyStore {
         self.latestPulse = coordinator.snapshot().latestPulse
 
         coordinator.onSnapshotChanged = { [weak self] snap in
-            Task { @MainActor [weak self] in
+            DispatchQueue.main.async { [weak self] in
                 self?.apply(snap)
             }
         }
@@ -265,6 +265,10 @@ public final class PulseKeyStore {
             searchText: searchText,
             includeHelpers: includeHelpers
         )
+    }
+
+    func setProcessPickerVisible(_ isVisible: Bool) {
+        coordinator.setProcessPickerVisible(isVisible)
     }
 
     public func treeCPUPercent(for sample: ProcessSample) -> Double {

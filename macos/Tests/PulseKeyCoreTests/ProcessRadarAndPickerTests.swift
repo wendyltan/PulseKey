@@ -1,7 +1,52 @@
+import Darwin
 import XCTest
 @testable import PulseKeyCore
 
 final class ProcessRadarAndPickerTests: XCTestCase {
+    func testNativeCPUReadingConvertsTicksAndResetsInvalidBaselines() {
+        func reading(_ ticks: UInt64, at uptime: UInt64, generation: UInt64 = 10) -> ProcessCPUReading {
+            ProcessCPUReading(
+                startSeconds: 42,
+                startMicroseconds: generation,
+                totalTicks: ticks,
+                uptimeNanoseconds: uptime
+            )
+        }
+
+        let timebase = 125.0 / 3.0
+        let baseline = reading(8_000_000, at: 1_000_000_000)
+        let next = reading(20_000_000, at: 2_000_000_000)
+        XCTAssertEqual(baseline.percent(since: nil, nanosecondsPerTick: timebase), 0)
+        XCTAssertEqual(next.percent(since: baseline, nanosecondsPerTick: timebase), 50, accuracy: 0.001)
+        XCTAssertEqual(
+            reading(44_000_000, at: 2_000_000_000).percent(since: baseline, nanosecondsPerTick: timebase),
+            150, accuracy: 0.001
+        )
+        XCTAssertEqual(reading(20_000_000, at: 2_000_000_000, generation: 11)
+            .percent(since: baseline, nanosecondsPerTick: timebase), 0)
+        XCTAssertEqual(reading(7_000_000, at: 2_000_000_000)
+            .percent(since: baseline, nanosecondsPerTick: timebase), 0)
+        XCTAssertEqual(reading(20_000_000, at: 1_000_000_000)
+            .percent(since: baseline, nanosecondsPerTick: timebase), 0)
+    }
+
+    func testNativeSamplerReportsCurrentPIDAndFirstSampleBaseline() throws {
+        let sampler = MacOSProcessSampler()
+        let samples = sampler.sampleProcesses()
+        let current = try XCTUnwrap(samples.first { $0.pid == getpid() })
+        XCTAssertEqual(current.ppid, getppid())
+        XCTAssertEqual(current.pgid, getpgrp())
+        XCTAssertFalse(current.name.isEmpty)
+        XCTAssertNotNil(current.executablePath)
+        XCTAssertFalse(current.isStopped)
+        XCTAssertEqual(current.cpuPercent, 0)
+
+        let launchd = try XCTUnwrap(samples.first { $0.pid == 1 })
+        XCTAssertEqual(launchd.name, "launchd")
+        XCTAssertEqual(launchd.ppid, 0)
+        XCTAssertEqual(launchd.pgid, 1)
+    }
+
     func testProcessRadarAggregatesDescendantTreeCPUWhileAnchoringPrimaryPID() {
         let radar = ProcessRadar(activeCPUThreshold: 3.0)
         let agent = EnrolledAgent(

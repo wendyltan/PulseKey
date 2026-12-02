@@ -105,8 +105,9 @@ public final class POSIXSerialConnection: SerialConnection, @unchecked Sendable 
         cfsetspeed(&options, speed_t(B115200))
         options.c_cflag |= tcflag_t(CLOCAL | CREAD)
         options.c_cflag &= ~tcflag_t(CRTSCTS)
-        options.c_cc.16 = 0 // VMIN
-        options.c_cc.17 = 1 // VTIME
+        // A drained nonblocking TTY must report EAGAIN so a zero read can mean EOF.
+        options.c_cc.16 = 1 // VMIN
+        options.c_cc.17 = 0 // VTIME
 
         if tcsetattr(openedFD, TCSANOW, &options) != 0 {
             let err = errno
