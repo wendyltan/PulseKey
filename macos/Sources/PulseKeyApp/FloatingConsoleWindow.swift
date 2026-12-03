@@ -78,7 +78,8 @@ struct FloatingConsoleContent: View {
                 }
             }
         }
-        .modifier(ScopeChassis())
+        // AppKit paints the backing behind this inset shell and its separate title bar.
+        .modifier(ScopeChassis(matchesContainer: false))
         .background {
             PopoverWindowVisibility { visible in
                 store.setConsoleVisible(visible, on: .floatingWindow)

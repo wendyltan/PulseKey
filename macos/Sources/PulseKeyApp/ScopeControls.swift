@@ -25,6 +25,7 @@ enum ScopePalette {
     static let stencil = native("DINAlternate-Bold", size: 12, fallback: .system(size: 12, weight: .bold))
     static let keyLegend = native("DINAlternate-Bold", size: 11, fallback: .system(size: 11, weight: .bold))
     static let microLegend = native("DINAlternate-Bold", size: 9, fallback: .system(size: 9, weight: .bold))
+    static let nanoLegend = native("DINAlternate-Bold", size: 7, fallback: .system(size: 7, weight: .bold))
     static let readoutFont = native("PTMono-Regular", size: 11,
                                     fallback: .system(size: 11, design: .monospaced)).monospacedDigit()
 
@@ -37,11 +38,20 @@ enum ScopePalette {
 }
 
 struct ScopeChassis: ViewModifier {
+    var matchesContainer = true
+
     func body(content: Content) -> some View {
-        let shell = RoundedRectangle(cornerRadius: 15)
+        if matchesContainer {
+            chassis(content, shell: ContainerRelativeShape())
+        } else {
+            chassis(content, shell: RoundedRectangle(cornerRadius: 15))
+        }
+    }
+
+    private func chassis(_ content: Content, shell: some InsettableShape) -> some View {
         let plate = RoundedRectangle(cornerRadius: 8)
         let etching = RoundedRectangle(cornerRadius: 5)
-        content
+        return content
             .font(ScopePalette.stencil)
             .foregroundStyle(ScopePalette.ink)
             .tint(ScopePalette.muted)
@@ -76,7 +86,6 @@ struct ScopeChassis: ViewModifier {
                 shell.fill(.linearGradient(colors: [ScopePalette.bakelite, ScopePalette.chassis, ScopePalette.shadow],
                                            startPoint: .topLeading, endPoint: .bottomTrailing))
             }
-            .background(ScopePalette.shadow)
             .overlay {
                 shell.strokeBorder(.linearGradient(colors: [Color(hex: "#81634B"), ScopePalette.shadow],
                                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 2)
@@ -373,6 +382,7 @@ struct ScopeRockerSwitch: ToggleStyle {
         let actuatorHeight = height * 0.54
         let endClearance: CGFloat = large ? 1.5 : 1
         let travel = (height - actuatorHeight) / 2 - endClearance
+        let legendOffset = (actuatorHeight + endClearance) / 2
 
         return ZStack {
             track.fill(ScopePalette.recess.shadow(.inner(color: .black, radius: 2, y: 1)))
@@ -382,15 +392,20 @@ struct ScopeRockerSwitch: ToggleStyle {
                 }
 
             HStack {
-                ForEach(0..<2) { _ in
+                ForEach(0..<2) { index in
                     RoundedRectangle(cornerRadius: 0.5)
                         .fill(ScopePalette.bakelite)
                         .frame(width: 1)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, alignment: index == 0 ? .leading : .trailing)
                 }
             }
-            .padding(.horizontal, large ? 1 : 0.5)
+            .padding(.horizontal, large ? 3 : 2)
             .padding(.vertical, large ? 3 : 2)
+
+            trackLegend("OFF", color: Color(hex: "#8A7B67"), width: width - 6)
+                .offset(y: -legendOffset)
+            trackLegend("ON", color: ScopePalette.readout, width: width - 6)
+                .offset(y: legendOffset)
 
             actuator
                 .frame(width: width - (large ? 6 : 4), height: actuatorHeight)
@@ -413,6 +428,16 @@ struct ScopeRockerSwitch: ToggleStyle {
             .shadow(color: ScopePalette.shadow.opacity(0.45), radius: 1, y: 1)
         }
         .accessibilityHidden(true)
+    }
+
+    private func trackLegend(_ title: String, color: Color, width: CGFloat) -> some View {
+        Text(verbatim: title)
+            .font(large ? ScopePalette.microLegend : ScopePalette.nanoLegend)
+            .tracking(large ? 0.5 : 0.2)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(width: width)
     }
 
     private var actuator: some View {
