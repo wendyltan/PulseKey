@@ -12,7 +12,9 @@ enum ScopePalette {
     static let muted = Color(hex: "#5B4E40")
     static let readout = Color(hex: "#F4B860")
     static let glow = Color(hex: "#FF8C3A")
-    static let connected = Color(hex: "#C9D173")
+    static let signalGreen = Color(hex: "#22D968")
+    static let signalAmber = Color(hex: "#FFBE0B")
+    static let signalRed = Color(hex: "#FF2E3B")
     static let alarm = Color(hex: "#B3212A")
 
     static let ivory = Color(hex: "#F3E7CE")
@@ -184,23 +186,45 @@ struct ScopeVent: View {
     }
 }
 
+enum ScopeSignal {
+    case green, amber, red, off
+
+    var color: Color {
+        switch self {
+        case .green: ScopePalette.signalGreen
+        case .amber: ScopePalette.signalAmber
+        case .red: ScopePalette.signalRed
+        case .off: ScopePalette.muted
+        }
+    }
+}
+
 struct ScopePilotLamp: View {
-    let color: Color
-    let lit: Bool
+    let signal: ScopeSignal
+    var diameter: CGFloat = 13
 
     var body: some View {
+        let color = signal.color
+        let lit = signal != .off
         Circle()
             .fill(.linearGradient(colors: [ScopePalette.muted, ScopePalette.puttyLight, ScopePalette.shadow],
                                   startPoint: .top, endPoint: .bottom))
             .overlay {
                 Circle()
-                    .fill(.radialGradient(colors: lit ? [.white, color, color.opacity(0.6)] : [color, ScopePalette.shadow],
-                                          center: UnitPoint(x: 0.38, y: 0.34), startRadius: 0, endRadius: 5))
-                    .padding(2.5)
-                    .shadow(color: color.opacity(lit ? 0.8 : 0), radius: 4)
+                    .fill(.radialGradient(stops: lit ? [
+                        .init(color: .white, location: 0),
+                        .init(color: color, location: 0.25),
+                        .init(color: color, location: 0.63),
+                        .init(color: ScopePalette.shadow, location: 1)
+                    ] : [
+                        .init(color: color, location: 0),
+                        .init(color: ScopePalette.shadow, location: 1)
+                    ], center: UnitPoint(x: 0.36, y: 0.32), startRadius: 0, endRadius: diameter * 0.46))
+                    .padding(diameter * 0.17)
+                    .shadow(color: color.opacity(lit ? 0.68 : 0), radius: lit ? diameter * 0.30 : 0)
             }
             .overlay { Circle().strokeBorder(ScopePalette.shadow.opacity(0.75), lineWidth: 0.75) }
-            .frame(width: 13, height: 13)
+            .frame(width: diameter, height: diameter)
             .accessibilityHidden(true)
     }
 }
@@ -343,8 +367,8 @@ struct ScopeRockerSwitch: ToggleStyle {
         let collar = RoundedRectangle(cornerRadius: large ? 5 : 3)
         let face = RoundedRectangle(cornerRadius: 2)
         return VStack(spacing: 0) {
-            rockerHalf("I", pressed: isOn, upper: true, lit: isOn)
-            rockerHalf("O", pressed: !isOn, upper: false, lit: false)
+            rockerHalf("I", pressed: isOn, upper: true)
+            rockerHalf("O", pressed: !isOn, upper: false)
         }
         .clipShape(face)
         .overlay { face.strokeBorder(ScopePalette.shadow.opacity(0.6), lineWidth: 0.5) }
@@ -364,41 +388,37 @@ struct ScopeRockerSwitch: ToggleStyle {
         .accessibilityHidden(true)
     }
 
-    private func rockerHalf(_ legend: String, pressed: Bool, upper: Bool, lit: Bool) -> some View {
+    private func rockerHalf(_ legend: String, pressed: Bool, upper: Bool) -> some View {
         let seam: Alignment = upper ? .bottom : .top
         let tip: Alignment = upper ? .top : .bottom
-        let height: CGFloat = large ? (pressed ? 20 : 26) : (pressed ? 11 : 13)
+        // Make room for the compact lens without changing the total switch height.
+        let height: CGFloat = large
+            ? (pressed ? 20 : 26)
+            : (pressed ? 11 : 13) + (upper ? 2 : -2)
         let relief: CGFloat = pressed ? 0 : (large ? 4 : 2)
         let colors = pressed
-            ? [Color(hex: "#B8A88A"), Color(hex: "#E5D7B9"), ScopePalette.ivory]
-            : [ScopePalette.ivory, Color(hex: "#E6D9BE"), Color(hex: "#C6B595")]
+            ? [Color(hex: "#96856E"), Color(hex: "#C5B69C"), Color(hex: "#E3D8C3")]
+            : [Color(hex: "#C3B69F"), Color(hex: "#EAE0CD"), Color(hex: "#FFF2D8")]
 
         return Text(legend)
             .font(large ? ScopePalette.stencil : ScopePalette.microLegend)
             .foregroundStyle(ScopePalette.ink)
             .shadow(color: ScopePalette.ivory, radius: 0, y: 0.5)
+            .offset(y: upper ? (large ? 3 : 2) : 0)
             .frame(width: large ? 34 : 22, height: height - relief)
             .background {
-                LinearGradient(colors: colors, startPoint: upper == pressed ? .top : .bottom,
-                               endPoint: upper == pressed ? .bottom : .top)
+                LinearGradient(colors: colors, startPoint: upper ? .top : .bottom,
+                               endPoint: upper ? .bottom : .top)
             }
             .overlay(alignment: seam) {
                 Rectangle()
-                    .fill(upper ? ScopePalette.ivory : ScopePalette.shadow.opacity(0.52))
+                    .fill(upper ? ScopePalette.ivory : ScopePalette.shadow.opacity(0.64))
                     .frame(height: upper ? 0.75 : 1)
             }
-            .overlay(alignment: .trailing) {
-                if lit {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(.linearGradient(colors: [ScopePalette.ember, ScopePalette.tungsten, ScopePalette.glow],
-                                              startPoint: .top, endPoint: .bottom))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 1)
-                                .strokeBorder(ScopePalette.bakelite.opacity(0.75), lineWidth: 0.5)
-                        }
-                        .frame(width: large ? 7 : 5, height: large ? 6 : 4)
-                        .shadow(color: ScopePalette.glow.opacity(0.75), radius: 2)
-                        .padding(.trailing, large ? 4 : 2)
+            .overlay(alignment: .top) {
+                if upper {
+                    rockerWindow(lit: pressed)
+                        .padding(.top, large ? 2 : 1)
                 }
             }
             .frame(height: height, alignment: seam)
@@ -408,6 +428,16 @@ struct ScopeRockerSwitch: ToggleStyle {
                                           startPoint: upper ? .bottom : .top, endPoint: upper ? .top : .bottom))
                     .frame(height: relief)
             }
+    }
+
+    private func rockerWindow(lit: Bool) -> some View {
+        Capsule()
+            .fill(.linearGradient(colors: lit ? [ScopePalette.ember, Color(hex: "#FFB323"), ScopePalette.glow]
+                                           : [ScopePalette.shadow, ScopePalette.bakelite],
+                                  startPoint: .top, endPoint: .bottom))
+            .overlay { Capsule().strokeBorder(ScopePalette.chassis, lineWidth: 0.55) }
+            .frame(width: large ? 25 : 16, height: large ? 6 : 4)
+            .shadow(color: ScopePalette.glow.opacity(lit ? 0.85 : 0), radius: lit ? (large ? 3 : 2) : 0)
     }
 }
 

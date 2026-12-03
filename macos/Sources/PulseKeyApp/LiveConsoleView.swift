@@ -122,11 +122,10 @@ struct LiveConsoleView: View {
 
     private func statusColor(_ status: LiveConsoleOperation.Status) -> Color {
         switch status {
-        case .running: ScopePalette.readout
-        case .completed: ScopePalette.muted
-        case .failed: Color(hex: "#FF827F")
-        case .waiting: ScopePalette.readout
-        case .unknown: ScopePalette.muted
+        case .running: ScopePalette.signalGreen
+        case .waiting: ScopePalette.signalAmber
+        case .failed: ScopePalette.signalRed
+        case .completed, .unknown: ScopePalette.muted
         }
     }
 
