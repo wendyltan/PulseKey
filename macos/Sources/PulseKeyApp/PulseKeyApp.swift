@@ -15,7 +15,7 @@ struct PulseKeyMenuBarApp: App {
         } label: {
             Image(systemName: menuBarSymbolName)
                 .symbolRenderingMode(.monochrome)
-                .accessibilityLabel("PulseKey · \(store.connectionStatus.badgeLabel)")
+                .accessibilityLabel("PulseKey · \(store.connectionStatus.scopeLabel)")
         }
         .menuBarExtraStyle(.window)
     }

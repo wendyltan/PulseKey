@@ -14,16 +14,16 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
         }
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 460),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
-        panel.title = "PulseKey Live"
+        panel.title = "PULSEKEY LIVE"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.backgroundColor = NSColor(ScopePalette.chassis)
-        panel.contentMinSize = NSSize(width: 380, height: 360)
+        panel.contentMinSize = NSSize(width: 380, height: 440)
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.delegate = self
@@ -58,19 +58,22 @@ struct FloatingConsoleContent: View {
                     pinned.toggle()
                     onPin(pinned)
                 } label: {
-                    Label("置顶", systemImage: pinned ? "pin.fill" : "pin")
+                    Text("PIN")
                 }
-                .buttonStyle(ScopeKeyStyle(active: pinned))
+                .buttonStyle(ScopePushButtonStyle(active: pinned))
+                .help("置顶悬浮窗")
                 .accessibilityAddTraits(pinned ? .isSelected : [])
             }
 
             GeometryReader { geometry in
                 let hasActivity = isVisible && !store.liveConsoleCards.isEmpty
-                let consoleReserve = hasActivity ? 116.0 : 30.0
-                let traceHeight = geometry.size.height - consoleReserve - 68
+                let consoleReserve: CGFloat = hasActivity ? 112 : 30
+                // Reserve space for the CRT header, gate footer, bezel and log spacing.
+                let traceHeight = geometry.size.height - consoleReserve - 86
                 VStack(spacing: 8) {
                     ScopeDisplay(store: store, isVisible: isVisible, minimumTraceHeight: traceHeight)
-                    LiveConsoleView(store: store, isVisible: isVisible, limit: .infinity)
+                        .layoutPriority(1)
+                    LiveConsoleView(store: store, isVisible: isVisible)
                 }
             }
         }
