@@ -515,6 +515,7 @@ private struct GuardTabView: View {
                         Text(verbatim: store.systemProtectedNames.joined(separator: ", "))
                             .font(ScopePalette.readoutFont)
                             .foregroundStyle(ScopePalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

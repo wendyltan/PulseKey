@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum ScopePalette {
@@ -18,14 +19,19 @@ enum ScopePalette {
     static let tungsten = Color(hex: "#FFE29A")
     static let ember = Color(hex: "#D94E14")
 
-    static let wordmark = Font.custom("Futura-Medium", fixedSize: 17)
-    static let stencil = Font.custom("DINAlternate-Bold", fixedSize: 12)
-    static let keyLegend = Font.custom("DINAlternate-Bold", fixedSize: 11)
-    static let microLegend = Font.custom("DINAlternate-Bold", fixedSize: 9)
-    static let readoutFont = Font.custom("PTMono-Regular", fixedSize: 11).monospacedDigit()
+    static let wordmark = native("Futura-Medium", size: 17, fallback: .system(size: 17, weight: .bold))
+    static let stencil = native("DINAlternate-Bold", size: 12, fallback: .system(size: 12, weight: .bold))
+    static let keyLegend = native("DINAlternate-Bold", size: 11, fallback: .system(size: 11, weight: .bold))
+    static let microLegend = native("DINAlternate-Bold", size: 9, fallback: .system(size: 9, weight: .bold))
+    static let readoutFont = native("PTMono-Regular", size: 11,
+                                    fallback: .system(size: 11, design: .monospaced)).monospacedDigit()
 
     // The CRT retains its original type and key styling.
     static let silk = Font.system(size: 10, weight: .semibold, design: .monospaced)
+
+    private static func native(_ name: String, size: CGFloat, fallback: Font) -> Font {
+        NSFont(name: name, size: size) == nil ? fallback : .custom(name, fixedSize: size)
+    }
 }
 
 struct ScopeChassis: ViewModifier {
