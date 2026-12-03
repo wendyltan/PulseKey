@@ -338,6 +338,7 @@ struct ScopeKeyBank<Option: Hashable, KeyLabel: View>: View {
 struct ScopeRockerSwitch: ToggleStyle {
     var large = false
     var stacked = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         Button {
@@ -348,6 +349,7 @@ struct ScopeRockerSwitch: ToggleStyle {
                     configuration.label.fixedSize()
                     rocker(isOn: configuration.isOn)
                 }
+                .contentShape(Rectangle())
             } else {
                 HStack(spacing: 7) {
                     configuration.label.frame(maxWidth: .infinity, alignment: .leading)
@@ -365,13 +367,38 @@ struct ScopeRockerSwitch: ToggleStyle {
 
     private func rocker(isOn: Bool) -> some View {
         let collar = RoundedRectangle(cornerRadius: large ? 5 : 3)
-        let face = RoundedRectangle(cornerRadius: 2)
-        return VStack(spacing: 0) {
-            rockerHalf("I", pressed: isOn, upper: true)
-            rockerHalf("O", pressed: !isOn, upper: false)
+        let track = RoundedRectangle(cornerRadius: 2)
+        let width: CGFloat = large ? 34 : 22
+        let height: CGFloat = large ? 46 : 24
+        let actuatorHeight = height * 0.54
+        let endClearance: CGFloat = large ? 1.5 : 1
+        let travel = (height - actuatorHeight) / 2 - endClearance
+
+        return ZStack {
+            track.fill(ScopePalette.recess.shadow(.inner(color: .black, radius: 2, y: 1)))
+                .overlay {
+                    track.strokeBorder(.linearGradient(colors: [.black, Color(hex: "#5A4331")],
+                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                }
+
+            HStack {
+                ForEach(0..<2) { _ in
+                    RoundedRectangle(cornerRadius: 0.5)
+                        .fill(ScopePalette.bakelite)
+                        .frame(width: 1)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(.horizontal, large ? 1 : 0.5)
+            .padding(.vertical, large ? 3 : 2)
+
+            actuator
+                .frame(width: width - (large ? 6 : 4), height: actuatorHeight)
+                .offset(y: isOn ? -travel : travel)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isOn)
         }
-        .clipShape(face)
-        .overlay { face.strokeBorder(ScopePalette.shadow.opacity(0.6), lineWidth: 0.5) }
+        .frame(width: width, height: height)
+        .clipShape(track)
         .padding(large ? 4 : 2.5)
         .background {
             collar.fill(.linearGradient(stops: [
@@ -388,56 +415,34 @@ struct ScopeRockerSwitch: ToggleStyle {
         .accessibilityHidden(true)
     }
 
-    private func rockerHalf(_ legend: String, pressed: Bool, upper: Bool) -> some View {
-        let seam: Alignment = upper ? .bottom : .top
-        let tip: Alignment = upper ? .top : .bottom
-        // Make room for the compact lens without changing the total switch height.
-        let height: CGFloat = large
-            ? (pressed ? 20 : 26)
-            : (pressed ? 11 : 13) + (upper ? 2 : -2)
-        let relief: CGFloat = pressed ? 0 : (large ? 4 : 2)
-        let colors = pressed
-            ? [Color(hex: "#96856E"), Color(hex: "#C5B69C"), Color(hex: "#E3D8C3")]
-            : [Color(hex: "#C3B69F"), Color(hex: "#EAE0CD"), Color(hex: "#FFF2D8")]
-
-        return Text(legend)
-            .font(large ? ScopePalette.stencil : ScopePalette.microLegend)
-            .foregroundStyle(ScopePalette.ink)
-            .shadow(color: ScopePalette.ivory, radius: 0, y: 0.5)
-            .offset(y: upper ? (large ? 3 : 2) : 0)
-            .frame(width: large ? 34 : 22, height: height - relief)
-            .background {
-                LinearGradient(colors: colors, startPoint: upper ? .top : .bottom,
-                               endPoint: upper ? .bottom : .top)
-            }
-            .overlay(alignment: seam) {
-                Rectangle()
-                    .fill(upper ? ScopePalette.ivory : ScopePalette.shadow.opacity(0.64))
-                    .frame(height: upper ? 0.75 : 1)
-            }
-            .overlay(alignment: .top) {
-                if upper {
-                    rockerWindow(lit: pressed)
-                        .padding(.top, large ? 2 : 1)
+    private var actuator: some View {
+        let block = RoundedRectangle(cornerRadius: large ? 2.5 : 1.5)
+        return block.fill(.linearGradient(stops: [
+            .init(color: Color(hex: "#FFF4DC"), location: 0),
+            .init(color: Color(hex: "#FFF4DC"), location: 0.12),
+            .init(color: ScopePalette.ivory, location: 0.16),
+            .init(color: Color(hex: "#CABB9E"), location: 0.82),
+            .init(color: Color(hex: "#9A8262"), location: 0.86),
+            .init(color: Color(hex: "#66513C"), location: 1)
+        ], startPoint: .top, endPoint: .bottom))
+        .overlay {
+            block.strokeBorder(.linearGradient(colors: [ScopePalette.ivory, ScopePalette.muted],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.85), radius: large ? 1.5 : 1, y: large ? 2 : 1.5)
+        .overlay {
+            VStack(spacing: large ? 2 : 1) {
+                ForEach(0..<(large ? 3 : 2), id: \.self) { _ in
+                    Capsule()
+                        .fill(.linearGradient(colors: [Color(hex: "#FFFAE9"), Color(hex: "#A38D70")],
+                                              startPoint: .top, endPoint: .bottom))
+                        .frame(height: large ? 2 : 1.5)
+                        .shadow(color: ScopePalette.muted.opacity(0.7), radius: 0, y: 0.5)
                 }
             }
-            .frame(height: height, alignment: seam)
-            .background(alignment: tip) {
-                Rectangle()
-                    .fill(.linearGradient(colors: [Color(hex: "#8E795B"), ScopePalette.shadow],
-                                          startPoint: upper ? .bottom : .top, endPoint: upper ? .top : .bottom))
-                    .frame(height: relief)
-            }
-    }
-
-    private func rockerWindow(lit: Bool) -> some View {
-        Capsule()
-            .fill(.linearGradient(colors: lit ? [ScopePalette.ember, Color(hex: "#FFB323"), ScopePalette.glow]
-                                           : [ScopePalette.shadow, ScopePalette.bakelite],
-                                  startPoint: .top, endPoint: .bottom))
-            .overlay { Capsule().strokeBorder(ScopePalette.chassis, lineWidth: 0.55) }
-            .frame(width: large ? 25 : 16, height: large ? 6 : 4)
-            .shadow(color: ScopePalette.glow.opacity(lit ? 0.85 : 0), radius: lit ? (large ? 3 : 2) : 0)
+            .padding(.horizontal, large ? 4 : 3)
+            .padding(.bottom, large ? 2 : 1)
+        }
     }
 }
 
