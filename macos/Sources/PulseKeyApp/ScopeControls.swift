@@ -46,23 +46,12 @@ struct ScopeChassis: ViewModifier {
                                                      Color(hex: "#BFB195")],
                                            startPoint: .topLeading, endPoint: .bottomTrailing))
                     .overlay {
-                        // A static grain layer reads as matte metal at Retina scale.
-                        Canvas { context, size in
-                            var grain = Path()
-                            var seed: UInt32 = 53
-                            for y in stride(from: 1, to: Int(size.height), by: 4) {
-                                for x in stride(from: 1, to: Int(size.width), by: 5) {
-                                    seed = seed &* 1_664_525 &+ 1_013_904_223
-                                    let dx = Double((seed >> 24) & 15) * 0.28
-                                    let dy = Double((seed >> 16) & 15) * 0.24
-                                    let width = 0.5 + Double((seed >> 8) & 7) * 0.10
-                                    grain.addRect(CGRect(x: Double(x) + dx, y: Double(y) + dy,
-                                                        width: width, height: 0.65))
-                                }
-                            }
-                            context.fill(grain, with: .color(ScopePalette.ink.opacity(0.12)))
-                        }
-                        .clipShape(plate)
+                        ScopeMetalGrain()
+                            .equatable()
+                            .drawingGroup()
+                            .clipShape(plate)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                     .overlay {
                         plate.strokeBorder(.linearGradient(colors: [Color(hex: "#ECE0C8"), ScopePalette.muted],
@@ -90,6 +79,25 @@ struct ScopeChassis: ViewModifier {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+    }
+}
+
+private struct ScopeMetalGrain: View, Equatable {
+    var body: some View {
+        Canvas { context, size in
+            var grain = Path()
+            var seed: UInt32 = 53
+            for y in stride(from: 1, to: Int(size.height), by: 4) {
+                for x in stride(from: 1, to: Int(size.width), by: 5) {
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    let dx = Double((seed >> 24) & 15) * 0.28
+                    let dy = Double((seed >> 16) & 15) * 0.24
+                    let width = 0.5 + Double((seed >> 8) & 7) * 0.10
+                    grain.addRect(CGRect(x: Double(x) + dx, y: Double(y) + dy, width: width, height: 0.65))
+                }
+            }
+            context.fill(grain, with: .color(ScopePalette.ink.opacity(0.15)))
+        }
     }
 }
 
@@ -145,14 +153,20 @@ struct ScopeNameplate: View {
 }
 
 struct ScopeVent: View {
+    var banks = 1
+
     var body: some View {
-        VStack(spacing: 3) {
-            ForEach(0..<4) { _ in
-                Capsule()
-                    .fill(.linearGradient(colors: [ScopePalette.shadow, ScopePalette.muted],
-                                          startPoint: .top, endPoint: .bottom))
-                    .frame(height: 2)
-                    .shadow(color: ScopePalette.puttyLight, radius: 0, y: 1)
+        HStack(spacing: 7) {
+            ForEach(0..<banks, id: \.self) { _ in
+                VStack(spacing: 3) {
+                    ForEach(0..<3) { _ in
+                        Capsule()
+                            .fill(.linearGradient(colors: [ScopePalette.shadow, ScopePalette.bakelite],
+                                                  startPoint: .top, endPoint: .bottom))
+                            .frame(height: 3)
+                            .shadow(color: Color(hex: "#F2E4C7").opacity(0.7), radius: 0, y: 1)
+                    }
+                }
             }
         }
         .accessibilityHidden(true)
@@ -182,29 +196,22 @@ struct ScopePilotLamp: View {
 
 struct ScopeBezel: ViewModifier {
     func body(content: Content) -> some View {
-        let bezel = RoundedRectangle(cornerRadius: 11)
-        let throat = RoundedRectangle(cornerRadius: 8)
+        let bezel = RoundedRectangle(cornerRadius: 12)
         content
-            .background {
-                throat.fill(ScopePalette.shadow)
-                    .padding(-2)
-            }
-            .padding(10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background {
                 bezel.fill(.linearGradient(stops: [
-                    .init(color: ScopePalette.shadow, location: 0),
-                    .init(color: ScopePalette.chassis, location: 0.25),
-                    .init(color: ScopePalette.bakelite, location: 0.82),
-                    .init(color: Color(hex: "#795B42"), location: 1)
+                    .init(color: Color(hex: "#69503B"), location: 0),
+                    .init(color: ScopePalette.bakelite, location: 0.045),
+                    .init(color: ScopePalette.chassis, location: 0.86),
+                    .init(color: Color(hex: "#513827"), location: 0.97),
+                    .init(color: ScopePalette.shadow, location: 1)
                 ], startPoint: .top, endPoint: .bottom))
                 .overlay {
-                    bezel.strokeBorder(.linearGradient(colors: [Color(hex: "#85694D"), ScopePalette.shadow],
-                                                       startPoint: .top, endPoint: .bottom), lineWidth: 2)
-                }
-                .overlay {
-                    throat.strokeBorder(.linearGradient(colors: [ScopePalette.shadow, Color(hex: "#664B37")],
-                                                        startPoint: .top, endPoint: .bottom), lineWidth: 2)
-                        .padding(5)
+                    bezel.strokeBorder(.linearGradient(colors: [Color(hex: "#987554"), ScopePalette.shadow],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                                       lineWidth: 1.5)
                 }
                 .shadow(color: ScopePalette.shadow.opacity(0.65), radius: 2, y: 2)
             }
@@ -223,37 +230,40 @@ struct ScopePushButtonStyle: ButtonStyle {
         return configuration.label
             .font(tall ? ScopePalette.stencil : ScopePalette.keyLegend)
             .tracking(0.8)
-            .foregroundStyle(active ? ScopePalette.shadow : Color(hex: "#FFF1D6"))
+            .foregroundStyle(Color(hex: "#241A13"))
+            .lineLimit(1)
             .padding(.horizontal, 8)
-            .frame(height: tall ? 31 : 20)
+            .frame(height: tall ? 34 : 22)
             .fixedSize(horizontal: false, vertical: true)
             .background {
                 key.fill(.linearGradient(colors: active
-                    ? [Color(hex: "#FFBD76"), ScopePalette.glow, ScopePalette.orange]
-                    : [Color(hex: "#80654D"), Color(hex: "#534032"), Color(hex: "#38291F")],
+                    ? [Color(hex: "#FF9F4A"), ScopePalette.orange]
+                    : [Color(hex: "#E5DAC3"), Color(hex: "#C7B99D")],
                     startPoint: .top, endPoint: .bottom))
                 .overlay {
                     if active {
-                        key.fill(.radialGradient(colors: [Color(hex: "#FFF0B6").opacity(0.82), .clear],
-                                                 center: .center, startRadius: 0, endRadius: tall ? 45 : 32))
+                        key.fill(.radialGradient(colors: [Color(hex: "#FFD085"), .clear],
+                                                 center: .center, startRadius: 2, endRadius: tall ? 52 : 37))
                     }
                 }
                 .overlay {
-                    key.strokeBorder(.linearGradient(colors: [Color(hex: "#FFF0CD").opacity(0.78),
-                                                              ScopePalette.shadow.opacity(0.8)],
-                                                     startPoint: .top, endPoint: .bottom), lineWidth: 1.5)
+                    key.strokeBorder(.linearGradient(colors: [Color(hex: "#FFF1D5"), Color(hex: "#8F7E62")],
+                                                     startPoint: .top, endPoint: .bottom), lineWidth: 1)
                 }
-                .shadow(color: active ? ScopePalette.orange.opacity(0.6) : .clear, radius: 3)
+                .shadow(color: active ? ScopePalette.orange.opacity(0.55) : .clear, radius: 4)
             }
             .brightness(configuration.isPressed ? -0.08 : 0)
             .offset(y: travel)
             .padding(.bottom, 4)
             .background {
-                key.fill(active ? Color(hex: "#8C3516") : ScopePalette.shadow)
-                    .shadow(color: ScopePalette.shadow.opacity(0.52), radius: 1, y: 1)
+                key.fill(.linearGradient(colors: active
+                    ? [ScopePalette.shadow, Color(hex: "#843812")]
+                    : [Color(hex: "#807059"), Color(hex: "#8F7E62")],
+                    startPoint: .top, endPoint: .bottom))
+                .shadow(color: ScopePalette.shadow.opacity(0.6), radius: 1, y: 1)
             }
             .contentShape(Rectangle())
-            .opacity(isEnabled ? 1 : 0.48)
+            .opacity(isEnabled ? 1 : 0.52)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
@@ -261,35 +271,45 @@ struct ScopePushButtonStyle: ButtonStyle {
 struct ScopeKeyBank<Option: Hashable, KeyLabel: View>: View {
     let options: [Option]
     let selection: Option
+    var tall = true
     let onSelect: (Option) -> Void
     @ViewBuilder let label: (Option) -> KeyLabel
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 7) {
             ForEach(options, id: \.self) { option in
                 Button { onSelect(option) } label: {
-                    label(option).frame(width: 52)
+                    label(option).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(ScopePushButtonStyle(active: option == selection, tall: true))
+                .buttonStyle(ScopePushButtonStyle(active: option == selection, tall: tall))
                 .accessibilityAddTraits(option == selection ? .isSelected : [])
-                .frame(maxWidth: .infinity)
             }
         }
-        .padding(.vertical, 4)
+        .padding(tall ? 5 : 3)
         .scopeWell(cornerRadius: 5)
     }
 }
 
 struct ScopeRockerSwitch: ToggleStyle {
+    var large = false
+    var stacked = false
+
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isOn.toggle()
         } label: {
-            HStack(spacing: 6) {
-                configuration.label.frame(maxWidth: .infinity, alignment: .leading)
-                rocker(isOn: configuration.isOn)
+            if stacked {
+                VStack(spacing: 4) {
+                    configuration.label.fixedSize()
+                    rocker(isOn: configuration.isOn)
+                }
+            } else {
+                HStack(spacing: 7) {
+                    configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+                    rocker(isOn: configuration.isOn)
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityRepresentation {
@@ -299,35 +319,44 @@ struct ScopeRockerSwitch: ToggleStyle {
     }
 
     private func rocker(isOn: Bool) -> some View {
-        let frame = RoundedRectangle(cornerRadius: 3)
+        let collar = RoundedRectangle(cornerRadius: large ? 5 : 3)
+        let face = RoundedRectangle(cornerRadius: 2)
         return VStack(spacing: 0) {
-            rockerHalf("I", pressed: isOn, lit: isOn)
-            rockerHalf("O", pressed: !isOn, lit: false)
+            rockerHalf("I", pressed: isOn, upper: true, lit: isOn)
+            rockerHalf("O", pressed: !isOn, upper: false, lit: isOn)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 1.5))
-        .padding(2.5)
+        .clipShape(face)
+        .overlay { face.strokeBorder(ScopePalette.shadow.opacity(0.6), lineWidth: 0.5) }
+        .padding(large ? 4 : 2.5)
         .background {
-            frame.fill(ScopePalette.recess)
-                .overlay {
-                    frame.strokeBorder(.linearGradient(colors: [ScopePalette.muted, ScopePalette.puttyLight],
-                                                               startPoint: .top, endPoint: .bottom))
-                }
-                .shadow(color: ScopePalette.shadow.opacity(0.45), radius: 1, y: 1)
+            collar.fill(.linearGradient(stops: [
+                .init(color: Color(hex: "#5A4331"), location: 0),
+                .init(color: ScopePalette.shadow, location: 0.45),
+                .init(color: ScopePalette.bakelite, location: 1)
+            ], startPoint: .top, endPoint: .bottom))
+            .overlay {
+                collar.strokeBorder(.linearGradient(colors: [ScopePalette.shadow, Color(hex: "#866A50")],
+                                                    startPoint: .top, endPoint: .bottom))
+            }
+            .shadow(color: ScopePalette.shadow.opacity(0.45), radius: 1, y: 1)
         }
         .accessibilityHidden(true)
     }
 
-    private func rockerHalf(_ legend: String, pressed: Bool, lit: Bool) -> some View {
-        Text(legend)
-            .font(ScopePalette.keyLegend)
-            .foregroundStyle(lit ? ScopePalette.readout : Color(hex: "#F1E2C7"))
-            .shadow(color: lit ? ScopePalette.glow : .clear, radius: 3)
-            .frame(width: 21, height: pressed ? 10 : 12)
+    private func rockerHalf(_ legend: String, pressed: Bool, upper: Bool, lit: Bool) -> some View {
+        let low = lit ? Color(hex: "#C8652C") : Color(hex: "#8D7A5F")
+        let ridge = lit ? Color(hex: "#FFE0AF") : Color(hex: "#F3E7CF")
+        let face = lit ? Color(hex: "#FBA457") : Color(hex: "#CBBEA3")
+        let colors = pressed ? [low, face, ridge] : [ridge, face, low]
+        let height: CGFloat = large ? (pressed ? 20 : 26) : (pressed ? 10 : 14)
+        return Text(legend)
+            .font(large ? ScopePalette.stencil : ScopePalette.keyLegend)
+            .foregroundStyle(ScopePalette.ink)
+            .shadow(color: ridge.opacity(0.7), radius: 0, y: 0.5)
+            .frame(width: large ? 34 : 22, height: height)
             .background {
-                LinearGradient(colors: pressed
-                    ? [ScopePalette.recess, Color(hex: "#4F3A2B")]
-                    : [Color(hex: "#806852"), ScopePalette.chassis],
-                    startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: colors, startPoint: upper ? .top : .bottom,
+                               endPoint: upper ? .bottom : .top)
             }
     }
 }
@@ -375,19 +404,6 @@ struct ScopeKeyStyle: ButtonStyle {
     }
 }
 
-struct ScopeScroll<Content: View>: View {
-    let limit: CGFloat
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            content().fixedSize(horizontal: false, vertical: true)
-            ScrollView { content() }
-        }
-        .frame(maxHeight: limit, alignment: .top)
-    }
-}
-
 extension View {
     func scopeLegend() -> some View {
         font(ScopePalette.stencil).tracking(0.8)
@@ -398,6 +414,15 @@ extension View {
             .background(ScopePalette.puttyLight.opacity(0.35))
             .overlay {
                 Rectangle().strokeBorder(ScopePalette.muted.opacity(0.65), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    func scopePanel() -> some View {
+        let panel = RoundedRectangle(cornerRadius: 5)
+        return background(ScopePalette.puttyLight.opacity(0.38), in: panel)
+            .overlay {
+                panel.strokeBorder(ScopePalette.muted.opacity(0.56), lineWidth: 0.75)
                     .allowsHitTesting(false)
             }
     }
@@ -431,7 +456,7 @@ struct ScopeRotaryKnob: View {
     let step: Int
     let onChange: (Int) -> Void
 
-    private static let dialSize: CGFloat = 57
+    private static let dialSize: CGFloat = 72
     private static let sweep = 270.0
 
     private struct Drag {
@@ -450,13 +475,12 @@ struct ScopeRotaryKnob: View {
         let readout = "\(reading)\(unit)"
         let angle = Self.sweep * (fraction(for: reading) - 0.5)
 
-        VStack(spacing: 2) {
-            Text(title).scopeLegend()
+        VStack(spacing: 6) {
+            Text(title).scopeLegend().fixedSize()
             dial(angle: angle)
-                .frame(width: 65, height: 65)
-                .scaleEffect(Self.dialSize / 65)
                 .frame(width: Self.dialSize, height: Self.dialSize)
                 .contentShape(Circle())
+                .onTapGesture { isFocused = true }
                 .gesture(
                     DragGesture(minimumDistance: 2)
                         .updating($isDragging) { _, active, _ in active = true }
@@ -469,7 +493,7 @@ struct ScopeRotaryKnob: View {
                             if next != value { onChange(next) }
                         }
                 )
-            Text(readout).frame(minWidth: 63).scopeField()
+            Text(readout).frame(minWidth: 58).scopeField()
         }
         .frame(maxWidth: .infinity)
         .focusable()
@@ -502,10 +526,10 @@ struct ScopeRotaryKnob: View {
                     return CGPoint(x: center.x + sin(radians) * radius, y: center.y - cos(radians) * radius)
                 }
                 var graduations = Path()
-                for tick in -6...6 {
-                    let degrees = Double(tick) * Self.sweep / 12
-                    graduations.move(to: point(radius: tick.isMultiple(of: 3) ? 26.5 : 28.5, angle: degrees))
-                    graduations.addLine(to: point(radius: 32, angle: degrees))
+                for tick in -8...8 {
+                    let degrees = Double(tick) * Self.sweep / 16
+                    graduations.move(to: point(radius: tick.isMultiple(of: 4) ? 29.5 : 32.5, angle: degrees))
+                    graduations.addLine(to: point(radius: 35, angle: degrees))
                 }
                 context.stroke(graduations, with: .color(ScopePalette.ink), lineWidth: 0.9)
             }
@@ -513,14 +537,14 @@ struct ScopeRotaryKnob: View {
                 .fill(.linearGradient(colors: [ScopePalette.shadow, ScopePalette.bakelite, ScopePalette.shadow],
                                       startPoint: .top, endPoint: .bottom))
                 .shadow(color: ScopePalette.shadow.opacity(0.65), radius: 1.5, y: 2)
-                .frame(width: 49, height: 49)
+                .frame(width: 55, height: 55)
             ZStack {
-                ForEach(0..<30) { flute in
+                ForEach(0..<36) { flute in
                     RoundedRectangle(cornerRadius: 0.5)
                         .fill(Color(hex: "#937253").opacity(0.65))
-                        .frame(width: 1.2, height: 4.5)
-                        .offset(y: -22)
-                        .rotationEffect(.degrees(Double(flute) * 12))
+                        .frame(width: 1.5, height: 5.5)
+                        .offset(y: -24.5)
+                        .rotationEffect(.degrees(Double(flute) * 10))
                 }
             }
             .rotationEffect(.degrees(angle))
@@ -531,12 +555,12 @@ struct ScopeRotaryKnob: View {
                 .overlay(alignment: .top) {
                     RoundedRectangle(cornerRadius: 0.75)
                         .fill(ScopePalette.glow)
-                        .frame(width: 2.5, height: 10)
+                        .frame(width: 3, height: 13)
                         .padding(.top, 4)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .rotationEffect(.degrees(angle))
                 }
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
         }
         .accessibilityHidden(true)
     }
@@ -550,7 +574,7 @@ struct ScopeRotaryKnob: View {
         }
 
         let startFraction = fraction(for: value)
-        var state = drag ?? Drag(radial: hypot(start.x - center, start.y - center) >= 18,
+        var state = drag ?? Drag(radial: hypot(start.x - center, start.y - center) >= Self.dialSize / 3,
                                  initialFraction: startFraction, fraction: startFraction, lastAngle: angle(at: start))
         if state.radial {
             // Keep the previous angle while crossing the center and unwrap across ±180°.
