@@ -5,11 +5,10 @@ import SwiftUI
 struct LiveConsoleView: View {
     let store: PulseKeyStore
     let isVisible: Bool
-    var limit: CGFloat = 180
 
     var body: some View {
         if isVisible && !store.liveConsoleCards.isEmpty {
-            ScopeScroll(limit: limit) {
+            ScopeScroll(limit: .infinity) {
                 VStack(spacing: 1) {
                     ForEach(store.liveConsoleCards) { card in
                         cardView(card)
@@ -17,11 +16,13 @@ struct LiveConsoleView: View {
                 }
             }
         } else {
-            Label("暂无活动", systemImage: "terminal")
-                .font(ScopePalette.body)
-                .foregroundStyle(ScopePalette.muted)
-                .padding(.horizontal, 8)
+            Text("NO ACTIVE AGENTS")
+                .font(ScopePalette.readoutFont)
+                .foregroundStyle(ScopePalette.readout)
+                .padding(.horizontal, 9)
                 .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                .scopeWell(cornerRadius: 4)
+                .help("暂无活动中的 Agent")
         }
     }
 
@@ -32,20 +33,21 @@ struct LiveConsoleView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(verbatim: card.tag)
-                        .font(ScopePalette.silk)
+                        .font(ScopePalette.readoutFont)
                         .foregroundStyle(Color(hex: card.color))
                     Text(verbatim: card.title)
-                        .font(ScopePalette.body.weight(.medium))
+                        .font(ScopePalette.readoutFont)
+                        .foregroundStyle(Color(hex: "#F1E2C7"))
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if let startedAt = card.startedAt {
                         Text(startedAt, style: .timer)
-                            .font(ScopePalette.silk)
-                            .foregroundStyle(ScopePalette.muted)
+                            .font(ScopePalette.readoutFont)
+                            .foregroundStyle(ScopePalette.puttyLight)
                     }
                     Image(systemName: "arrow.up.right")
-                        .font(ScopePalette.silk)
-                        .foregroundStyle(ScopePalette.amber)
+                        .font(ScopePalette.readoutFont)
+                        .foregroundStyle(ScopePalette.readout)
                         .accessibilityHidden(true)
                 }
 
@@ -56,17 +58,17 @@ struct LiveConsoleView: View {
                             .frame(width: 4, height: 4)
                             .accessibilityLabel(statusLabel(operation.status))
                         Text(verbatim: operation.summary)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(ScopePalette.muted)
+                            .font(ScopePalette.readoutFont)
+                            .foregroundStyle(ScopePalette.puttyLight)
                             .lineLimit(1)
                     }
                     .help(operation.summary)
                 }
             }
             .padding(.horizontal, 9)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ScopePalette.panel, in: RoundedRectangle(cornerRadius: 5))
+            .scopeWell(cornerRadius: 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -75,21 +77,21 @@ struct LiveConsoleView: View {
 
     private func statusColor(_ status: LiveConsoleOperation.Status) -> Color {
         switch status {
-        case .running: ScopePalette.amber
+        case .running: ScopePalette.readout
         case .completed: ScopePalette.muted
-        case .failed: ScopePalette.alarm
-        case .waiting: ScopePalette.amber
+        case .failed: Color(hex: "#FF827F")
+        case .waiting: ScopePalette.readout
         case .unknown: ScopePalette.muted
         }
     }
 
     private func statusLabel(_ status: LiveConsoleOperation.Status) -> String {
         switch status {
-        case .running: "运行中"
-        case .completed: "已完成"
-        case .failed: "失败"
-        case .waiting: "等待中"
-        case .unknown: "未知状态"
+        case .running: "Running"
+        case .completed: "Completed"
+        case .failed: "Failed"
+        case .waiting: "Waiting"
+        case .unknown: "Unknown"
         }
     }
 }

@@ -13,30 +13,33 @@ struct ProcessPickerPopover: View {
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(ScopePalette.muted)
-                    TextField("搜索应用或进程", text: $query)
+                    TextField("SEARCH APPS", text: $query)
                         .textFieldStyle(.plain)
+                        .help("搜索应用或进程")
                     if !query.isEmpty {
                         Button { query = "" } label: {
                             Image(systemName: "xmark.circle.fill")
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("清除搜索")
+                        .accessibilityLabel("Clear search")
+                        .help("清除搜索")
                     }
                 }
                 .scopeField()
 
                 Button { showHelpers.toggle() } label: {
-                    Label("子进程", systemImage: "line.3.horizontal.decrease")
+                    Text("HELPERS")
                 }
-                .buttonStyle(ScopeKeyStyle(active: showHelpers))
+                .buttonStyle(ScopePushButtonStyle(active: showHelpers))
+                .help("显示子进程")
                 .accessibilityAddTraits(showHelpers ? .isSelected : [])
             }
 
             let candidates = store.selectableProcessSamples(searchText: query, includeHelpers: showHelpers)
             if candidates.isEmpty {
-                Text("无可选进程")
-                    .font(ScopePalette.body)
+                Text("NO APPS FOUND")
+                    .scopeLegend()
+                    .help("无可选进程")
                     .foregroundStyle(ScopePalette.muted)
                     .padding(.vertical, 6)
             } else {
@@ -49,7 +52,7 @@ struct ProcessPickerPopover: View {
                 }
                 .frame(height: min(CGFloat(candidates.count) * 41, 252))
                 .padding(3)
-                .scopeWell(cornerRadius: 7)
+                .scopeSection()
             }
         }
         .modifier(ScopeChassis())
@@ -71,7 +74,7 @@ struct ProcessPickerPopover: View {
                     Text(sample.name).font(ScopePalette.body).lineLimit(1)
                     if let bundle = sample.bundleIdentifier {
                         Text(bundle)
-                            .font(ScopePalette.silk)
+                            .font(ScopePalette.readoutFont)
                             .foregroundStyle(ScopePalette.muted)
                             .lineLimit(1)
                     }
@@ -81,10 +84,10 @@ struct ProcessPickerPopover: View {
 
                 if treeCPU >= 0.5 {
                     Text(String(format: "%.0f%%", treeCPU))
-                        .font(ScopePalette.silk)
+                        .font(ScopePalette.readoutFont)
                         .foregroundStyle(ScopePalette.muted)
                 }
-                Image(systemName: "plus").foregroundStyle(ScopePalette.amber).accessibilityHidden(true)
+                Image(systemName: "plus").foregroundStyle(ScopePalette.ink).accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
             .frame(height: 40)
@@ -92,7 +95,7 @@ struct ProcessPickerPopover: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint("添加到受监控的进程")
+        .help("添加到受监控的进程")
     }
 
     @ViewBuilder
