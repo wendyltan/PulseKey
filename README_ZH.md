@@ -4,26 +4,26 @@
 
 # PULSEKEY · `UNIT PK-01`
 
-**面向 macOS + ESP32-S3 的复古工业风 AI Agent 实体心电监护仪、一键焦点切换器与硬件安全钥匙。**
+**面向 macOS + ESP32-S3 的复古工业风 AI Agent 实体心电监护仪、一键焦点唤醒器与物理安全签核钥匙。**
 
 [English](README.md) &nbsp;|&nbsp; **简体中文**
 
-`macOS 14+ · Swift 6` &nbsp;·&nbsp; `ESP32-S3 · ST7789 320×172 @ 60fps` &nbsp;·&nbsp; `USB-CDC NDJSON v1` &nbsp;·&nbsp; `54/54 Swift 单测全绿`
+`macOS 14+ · Swift 6` &nbsp;·&nbsp; `ESP32-S3 · ST7789 320×172 @ 60fps` &nbsp;·&nbsp; `USB-CDC NDJSON v1` &nbsp;·&nbsp; `54/54 Swift 测试全绿`
 
-*零代理、零抓包、零 API 篡改——纯系统级进程遥测与实体硬件联锁。*
+*零代理 · 零 MITM · 零 API 篡改 · 纯操作系统级遥测与物理硬件联锁*
 
 </div>
 
 ---
 
-## 仪表总览
+## 仪器概览
 
-**PulseKey（`UNIT PK-01`）** 由原生 macOS 菜单栏示波器控制台与拇指大小的 **Waveshare ESP32-S3-LCD-1.47（USB-A）** 实体硬件组成。整机视觉取材于中世纪模拟测试台与 TVA 胶木仪表工艺，将后台静默运行的 AI 编程 Agent（`T3 Code`、`Codex CLI`、`Antigravity` 或任意你手动勾选的 CLI/桌面应用）转化为桌面可看、可听、可按的实体脉搏与安全联锁。
+**PulseKey（`UNIT PK-01`）** 将原生 macOS 菜单栏示波控制台与拇指大小的 **Waveshare ESP32-S3-LCD-1.47（USB-A）** 硬件狗合二为一。整体视觉致敬中世纪模拟仪器与 TVA 胶木工业控制台，将后台运行的 AI 编程 Agent（`T3 Code`、`Codex CLI`、`Antigravity` 或任意你主动入列的 CLI / 应用）转化为桌面上看得见、听得着、按得到的实时脉搏与物理安全闸门。
 
 <div align="center">
   <img src="docs/assets/mac-console-showcase.png" alt="PulseKey macOS 控制台 — LIVE 与 DEVICE 面板" width="920" />
   <br />
-  <sub><b>macOS 控制台实机渲染（2× Retina）</b> — 左：<code>LIVE</code> 多轨余辉心电与实时工具调用流 · 右：<code>DEVICE</code> 72 pt 滚花亮度旋钮、机械推拉开关（滑槽内嵌静态 <code>ON</code>/<code>OFF</code> 丝印）与串口控制甲板。</sub>
+  <sub><b>macOS 控制台（2× Retina 原生渲染）</b> — 左：<code>LIVE</code> 多轨余辉心电与实时工具操作流 · 右：<code>DEVICE</code> 72 pt 滚花亮度旋钮、机械推拉开关（滑槽内 <code>ON</code>/<code>OFF</code> 丝印）与串口控制甲板。</sub>
 </div>
 
 <br />
@@ -31,159 +31,156 @@
 <div align="center">
   <img src="docs/assets/esp32-showcase.png" alt="ESP32-S3 固件源码原生 320x172 帧缓冲渲染" width="920" />
   <br />
-  <sub><b>ESP32-S3 固件原生帧缓冲（320×172 RGB565，直接由 <code>firmware/main/ui_renderer.c</code> 源码渲染）</b> — 双轨实时心电（<code>HYD-H + SOL-H</code>） · 高危闸门红屏告警（<code>HOLD BOOT</code>） · 复古 CRT 开机欢迎屏。</sub>
+  <sub><b>ESP32-S3 固件源码真实帧缓冲渲染（320×172 RGB565，直接编译 <code>firmware/main/ui_renderer.c</code> 输出）</b> — 双轨实时余辉心电（<code>HYD-H + SOL-H</code>）· 高危闸门红屏告警（<code>HOLD BOOT</code> 物理签核）· 复古 CRT 开机欢迎屏。</sub>
 </div>
-
----
-
-## ESP32-S3 硬件能做什么？
-
-插在 Mac 上的 USB-A 实体屏不仅是一块桌面状态副屏，更是一把**物理级交互与安全联锁钥匙**——即使终端或 IDE 被其他窗口遮挡，余光一扫、抬手一按即可掌控全局：
-
-| 实体交互方式 | 硬件反馈与触发动作 |
-| :--- | :--- |
-| **直视 1.47 寸实体屏** | 60 fps 余辉心电示波器，支持最多 **3 条分色并发通道**、实时 BPM 读数与底部状态条；支持 NVS 持久化自定义复古 CRT 开机欢迎语。 |
-| **余光感知 RGB 脉搏灯** | 板载 WS2812 RGB 灯（`GPIO 38`）随最新 R 峰实时同步闪动对应通道色，高危闸门触发时切换为急促告警红闪。 |
-| **短按 `BOOT` 实体键** | **一键焦点跳转（Focus Jump）**——按严格优先级（`waiting > error > running > idle > frozen`）瞬间唤醒最需要你处理的 Agent 窗口。 |
-| **长按 `BOOT`（500–2500 ms）** | **高危命令物理签核（High-Risk Gate）**——`pulsekey-gate` 拦截危险指令后屏幕切为告警红屏，需实体长按 `BOOT` 蓄满进度条方可放行；中途松手或超时即安全中止。 |
-| **热拔出 / 重新插回** | **实体软冻结安全锁（Soft-Freeze）**——拔下 PulseKey 立刻对已入列 Agent 进程组发送 `SIGSTOP` 冻结；插回后校验绑定设备 MAC 自动发送 `SIGCONT` 无缝恢复（支持 Touch ID / 密码紧急解冻）。 |
 
 ---
 
 ## 系统架构与数据流
 
-PulseKey 严格运行在 **macOS 系统进程层 + 本地 Unix Socket + USB-CDC 串口**，不设任何本地代理，不触碰任何云端 API 流量：
+PulseKey 在本机 macOS 操作系统级遥测与 ESP32-S3 硬件之间建立纯本地双向闭环，不经过任何云端中转或 HTTPS 代理：
 
 ```mermaid
 flowchart LR
-    subgraph Host["macOS 宿主机（Swift 6 · 原生 AppKit/SwiftUI）"]
-        Agents["已入列 AI Agent<br/>（T3 Code / Codex CLI / 任意应用）"] -->|OS 进程树 CPU 聚合<br/>+ 只读 T3 SQLite| Radar["ProcessRadar &<br/>RadarTelemetry"]
-        CLI["pulsekey-gate CLI"] <-->|本地 Unix Socket<br/>gate.sock| Coord["PulseKeyCoordinator<br/>（冻结 / 聚焦 / 闸门 / 音频）"]
-        Radar --> Coord
-        Coord -->|SIGSTOP / SIGCONT<br/>与窗口焦点唤醒| Agents
-        Coord <--> UI["TVA 菜单栏控制台<br/>+ 可弹出独立悬浮窗"]
+    subgraph Host["macOS 宿主端 (PulseKeyApp · 菜单栏弹窗 + 独立悬浮窗)"]
+        A["已入列 AI Agents\n(T3 Code / Codex / CLI / Apps)"] -->|进程树 CPU 采样\n与只读 T3 SQLite| R["ProcessRadar &\n心电遥测引擎"]
+        GCLI["pulsekey-gate CLI\n(可选高危命令包装器)"] -->|本地 Unix Socket\ngate.sock| G["高危规则引擎 &\n闸门桥接"]
+        R --> C["PulseKeyCoordinator\n(焦点跳转 · 软冻结 · 心跳提示音)"]
+        G --> C
+        C -.->|"SIGSTOP / SIGCONT\n(拔出冻结 / 插回恢复)"| A
+        C -.->|"NSRunningApplication\n一键唤起目标窗口"| A
     end
 
-    subgraph Link["USB-Serial/JTAG CDC（NDJSON v1，单行 ≤512B）"]
-        TX["Host → Device：pulse（10–20Hz）· gate · cfg · ping"]
-        RX["Device → Host：hello · btn（焦点跳转）· gate_resp · pong"]
+    subgraph Dongle["Waveshare ESP32-S3-LCD-1.47 (USB-A)"]
+        CDC["USB-Serial/JTAG CDC\nUTF-8 NDJSON v1"]
+        LCD["ST7789 320×172 屏幕\n60 fps SPI DMA 余辉心电"]
+        LED["WS2812 RGB 灯珠\n(GPIO 38 · R 峰同步闪烁)"]
+        BTN["物理 BOOT 按键\n(GPIO 0 · 短按 / 长按)"]
+        CDC --> LCD
+        CDC --> LED
+        BTN --> CDC
     end
 
-    subgraph Board["Waveshare ESP32-S3-LCD-1.47（ESP-IDF C11）"]
-        SM["会话状态机 &<br/>ECG 波形合成器"] --> LCD["ST7789 320×172<br/>60fps SPI DMA"]
-        SM --> RGB["WS2812 RGB<br/>GPIO 38 RMT"]
-        BTN["BOOT 实体键<br/>GPIO 0"] --> SM
-    end
-
-    Coord --> TX --> SM
-    SM --> RX --> Coord
+    C <-->|"/dev/cu.usbmodem*\n10–20 Hz pulse / gate / cfg / btn / hello"| CDC
 ```
 
-* **双端同相心电同步**：宿主机按单调时钟（`ecg_ms`）与每条轨道的相位偏置（`phase`）下发遥测，Mac 面板与 ESP32 实体屏的 P-QRS-T 波形完全同步，且 BPM 变化时相位平滑连续不跳变。
-* **极低空载开销**：收起菜单栏弹窗并关闭悬浮窗后，自动卸载 `TimelineView` 并暂停 SQLite 详情轮询，后台空载 CPU 稳定在 **0.3%–2.3%** 左右。
+* **遥测下行（Mac → ESP32）**：`ProcessRadar` 聚合每个已入列 Agent 及其子进程树（`ppid → pid`）的 CPU 占用，按统一单调时钟（`ecg_ms`）以 10–20 Hz 通过原生 USB-CDC 推送最多 3 条并发心电轨。
+* **物理控制上行（ESP32 → Mac）**：短按 `BOOT` 上报 `btn`（`focus`）一键把最需要处理的 Agent 窗口拉到前台；处于高危闸门时按住 `BOOT` 上报 `gate_resp`（`approve`）放行 `pulsekey-gate`。
+* **硬件在位联锁**：拔出 USB 硬件狗触发串口 EOF，立即仅向已入列且非受保护进程组发送 `SIGSTOP`；重新插回并经 `hello` 校验绑定 MAC 一致后自动发送 `SIGCONT` 无缝恢复。
+
+---
+
+## ESP32-S3 硬件狗能做什么？
+
+即使你合上了 Mac 菜单栏弹窗，插在桌边的 ESP32-S3 依然是一台常亮仪表与实体安全钥匙：
+
+| 物理交互动作 | 实际效果 |
+| :--- | :--- |
+| **看屏幕（60 fps 余辉心电）** | 实时同屏显示最多 **3 条分色心电轨**（如 `HYD-H`、`SOL-H`）、BPM 读数、6 通道状态点阵，并支持断电持久化（NVS）的自定义复古 CRT 开机欢迎屏。 |
+| **看灯光（WS2812 RGB）** | 板载灯珠（`GPIO 38`）与最新一次 R 峰脉冲精准同色同步闪烁；触发高危闸门时切为高频告警红闪。 |
+| **短按 `BOOT` 物理键** | **一键焦点跳转** — 按 `waiting > error > running > idle > frozen` 优先级直接把最需要你介入的 Agent 窗口唤起至前台。 |
+| **长按 `BOOT` 物理键（0.5–2.5 秒）** | **高危命令物理签核** — 当 `pulsekey-gate` 拦截到 `rm -rf`、`git push -f` 等危险命令时，屏幕全红告警，长按填满进度条才放行；提前松手或超时即安全中止。 |
+| **拔出 / 插回 USB 硬件狗** | **离座物理软冻结** — 离开工位直接拔下硬件狗，已入列 Agent 立刻暂停（`SIGSTOP`）；回来插回同一把 MAC 校验通过的钥匙，所有任务自动继续（`SIGCONT`）。 |
 
 ---
 
 ## 5 分钟快速上手
 
-> **手头暂时没有 ESP32-S3 开发板？** 完全可以先**纯 Mac 体验**——TVA 菜单栏示波器、独立悬浮窗、多轨雷达、监护哔声与本地 `pulsekey-gate` 拦截全部无需硬件即可直接运行。
+> **暂时没有 ESP32-S3 开发板？** 你也可以直接编译运行 macOS 端 `PulseKeyApp`，先完整体验 TVA 复古菜单栏示波器、可置顶独立悬浮窗、监护仪心跳哔声以及本地 `pulsekey-gate` 拦截确认。后续随时插上刷好固件的 Waveshare ESP32-S3-LCD-1.47，即插即连。
 
-### 环境要求
-* **macOS 14 (Sonoma) 及以上**，安装 **Xcode / Swift 6.0+**
-* *（连接实体屏可选）* **Waveshare ESP32-S3-LCD-1.47（USB-A）** + **ESP-IDF**
+### 第一步：编译并安装 macOS 应用
 
-### 第一步：编译并打包 macOS 应用
+环境要求：**macOS 14 (Sonoma)+** 与 **Xcode / Swift 6.0+**。
 
 ```bash
-git clone https://github.com/<your-username>/PulseKey.git
-cd PulseKey
-
-# 运行全部 54 项 Swift 单元与集成测试
+# 1. 运行全量 Swift 单元与集成测试（54/54）
 swift test --package-path macos
 
-# 编译 Release 版本（PulseKeyApp + pulsekey-gate）
+# 2. 编译 Release 产物（PulseKeyApp + pulsekey-gate）
 swift build -c release --package-path macos
 
-# 打包并签名 /Applications/PulseKey.app（自动嵌入 TVA 胶木图标与 pulsekey-gate）
+# 3. 原子打包并签名 /Applications/PulseKey.app（自动嵌入 TVA 图标与 CLI）
 ./scripts/package_app.sh
 
-# 启动菜单栏应用
+# 4. 启动 PulseKey
 open -a /Applications/PulseKey.app
 ```
 
-### 第二步：*（可选）* 编译并烧录 ESP32-S3 固件
+### 第二步：编译并烧录 ESP32-S3 固件 *（可选实体硬件）*
+
+适用于 **Waveshare ESP32-S3-LCD-1.47（USB-A 无触控版）**，需预先激活 **ESP-IDF** 环境：
 
 ```bash
-# 运行宿主机侧 C11 固件逻辑与协议向量自测
+# 先在宿主机运行 C11 固件逻辑与协议向量测试
 ./firmware/tests/run_tests.sh
 
-# 编译并烧录到 Waveshare ESP32-S3-LCD-1.47（需先激活 ESP-IDF 环境）
+# 编译并烧录到开发板
 ./firmware/build.sh
 idf.py -C firmware -p /dev/cu.usbmodem* flash
 ```
 
-插上 USB 口后，PulseKey 会自动发现 `/dev/cu.usbmodem*` 并完成 `hello` 握手，顶栏状态宝石灯即刻转为高饱和翡翠绿 **`ONLINE`**。
+### 第三步：首次启动三步配置
 
-### 第三步：首次启动三步走（默认零侵入 Opt-In）
+1. **在 `AGENTS` 页主动入列要监控的 Agent**：PulseKey 严格遵守 **默认 Opt-In（首次启动名单为空 `[]`）**。点击 **`+`** 勾选运行中的 AI 工具（`T3 Code`、`Codex CLI`、`Antigravity` 等），未入列的进程绝对不会被监控或冻结。
+2. **在 `DEVICE` 页核验串口与自检**：确认 `/dev/cu.usbmodem*` 顶栏指示灯亮起翡翠绿 **`ONLINE`**；可旋转 72 pt 滚花旋钮调屏亮、上下推拉 `RGB LED` / `BEEP` 机械开关，并点击 **`TEST DUAL`** 或 **`TEST GATE`** 一键测试双轨心电与红屏签核。
+3. **用 `pulsekey-gate` 包装高危终端命令**：
 
-1. **手动入列监控目标（`AGENTS` 页）**：首次启动默认监控名单严格为空 `[]`。点击 `AGENTS` 页的 **`+`**，挑选你想监护的 AI 应用或 CLI（如 `T3 Code`、`Codex CLI`）。
-2. **验机与手感自检（`DEVICE` 页）**：旋转 `72 pt` 亮度旋钮、拨动带 `ON`/`OFF` 滑槽丝印的 `RGB LED` / `BEEP` 机械开关，点一下 **`TEST DUAL`**（8 秒双轨心电预览）或 **`TEST GATE`**（高危红屏自测）。
-3. **用 `pulsekey-gate` 保护高危命令**：
-   ```bash
-   /Applications/PulseKey.app/Contents/MacOS/pulsekey-gate \
-     --agent "Codex CLI" -c "echo 'demo:' && rm -rf /tmp/nonexistent-demo"
-   ```
-   安全命令无感直通；命中高危规则（`rm -rf`、`git push -f`、凭据读取、`curl | sh` 或自定义正则）则立刻拉起红屏告警，等待实体长按 `BOOT` 放行，否则以退出码 `77` 安全拦截。
+```bash
+# 直接包装命令
+/Applications/PulseKey.app/Contents/MacOS/pulsekey-gate \
+  --agent "Codex CLI" -- git push --force origin main
+
+# 零破坏演练测试（观察 ESP32 红屏与长按 BOOT 签核）
+/Applications/PulseKey.app/Contents/MacOS/pulsekey-gate \
+  --agent "Codex CLI" -c "echo 'rm -rf ./demo'"
+```
+
+安全命令零感知直接放行；命中预设或自定义正则的高危命令将弹出红屏告警（`168 BPM`），长按 `BOOT` 放行，拒绝或超时返回退出码 `77`。当闸门开关开启但 `PulseKeyApp` 离线时，命中高危规则的命令会**默认拦截（Fail-Closed）**。
 
 ---
 
-## 更多控制台甲板与心率机制
+## 控制台甲板与心率映射
 
 <div align="center">
   <img src="docs/assets/mac-agents-guard-showcase.png" alt="PulseKey macOS 控制台 — AGENTS 与 GUARD 面板" width="920" />
   <br />
-  <sub>左：<code>AGENTS</code> 通道配线架（翡翠绿 / 琥珀黄 / 告警红 / 熄灭灰高饱和工业宝石灯与 CPU 电平条） · 右：<code>GUARD</code> 硬件联锁开关、高危正则规则库与系统核心保护名单。</sub>
+  <sub>左：<code>AGENTS</code> 通道配线架（高饱和翡翠绿 / 琥珀黄 / 告警红 / 熄灭灰工业宝石灯与 CPU 电平条）· 右：<code>GUARD</code> 硬件联锁开关、高危正则规则与系统保护排除名单。</sub>
 </div>
 
-### 心跳 BPM 映射公式
+### 心率（BPM）计算规则
 
-心率基于「状态基线 + 已入列进程树（`ppid → pid`）汇总 CPU 增量」实时计算：
+`BPM = 状态基线 + min(⌊CPU% × 0.65⌋, 55)`（多轨并发时第 2、3 轨附加 `-7 / -14 BPM` 相位差以防波形重叠）：
 
-$$\text{BPM} = \text{stateBaseline} + \min\bigl(\lfloor \text{CPU\%} \times 0.65 \rfloor,\; 55\bigr)$$
-
-| 状态 | 基线 BPM | 指示灯色标 | 触发条件 |
+| 状态 | 基线 BPM | 工业宝石灯色标 | 触发条件 |
 | :--- | :---: | :---: | :--- |
-| `FROZEN` | `45 BPM` | 琥珀黄（`#FFBE0B`） | 开启拔出软冻结时拔下硬件 |
-| `IDLE` | `58 BPM` | 熄灭灰（`#5B4E40`） | 已入列 Agent 空闲待机 |
-| `WAITING` | `84 BPM` | 琥珀黄（`#FFBE0B`） | Agent 正在等待用户输入或确认 |
-| `RUNNING` | `118 BPM`（最高 `+55`） | 翡翠绿（`#22D968`） | 进程树活跃计算或 Agent 线程运行中 |
-| `ERROR` | `152 BPM` | 告警红（`#FF2E3B`） | Agent 处于报错状态 |
-| `GATE` | `168 BPM` | 告警红（`#FF2E3B`） | 高危指令挂起，等待实体长按 `BOOT` 签核 |
+| `FROZEN` | `45 BPM` | 琥珀黄（`#FFBE0B`） | 启用软冻结时拔出 USB 硬件狗 |
+| `IDLE` | `58 BPM` | 熄灭暗灰（`#5B4E40`） | 已入列 Agent 空闲待机 |
+| `WAITING` | `84 BPM` | 琥珀黄（`#FFBE0B`） | Agent 等待用户输入或确认 |
+| `RUNNING` | `118 BPM`（最高 `+55`） | 翡翠绿（`#22D968`） | 进程树活跃运行 / T3 并发线程执行中 |
+| `ERROR` | `152 BPM` | 告警红（`#FF2E3B`） | Agent 运行异常报错 |
+| `GATE` | `168 BPM` | 告警红（`#FF2E3B`） | 高危命令拦截中，等待长按 `BOOT` 签核 |
 
 ---
 
 ## 硬件引脚与通信协议
 
-固件基于 **ESP-IDF（纯 C11）** 面向 **Waveshare ESP32-S3-LCD-1.47（USB-A 无触摸版）** 编写，采用双帧缓冲 + SPI DMA 脏矩形刷新，稳定输出 60 fps。
-
-| 外设 | 引脚与规格 |
+| 外设 | 引脚与规格（Waveshare ESP32-S3-LCD-1.47 USB-A） |
 | :--- | :--- |
-| **ST7789 屏幕** | 物理 `172 × 320` → 逻辑横屏 `320 × 172`（`Y_GAP = 34`，40 MHz SPI2 DMA）<br>`MOSI = GPIO 45` · `SCLK = GPIO 40` · `CS = GPIO 42` · `DC = GPIO 41` · `RST = GPIO 39` · `BL = GPIO 48` |
-| **WS2812 RGB 灯** | `GPIO 38`（RMT 10 MHz，同步最新 R 峰脉冲或红屏告警） |
-| **实体按键（`BOOT`）** | `GPIO 0`（低电平有效，内部上拉，25 ms 消抖） |
-| **串口通信链路** | ESP32-S3 原生 USB-Serial/JTAG CDC（`/dev/cu.usbmodem*`，UTF-8 NDJSON，单行 ≤ 512 字节） |
+| **ST7789 屏幕** | 物理 `172 × 320` → 逻辑横屏 `320 × 172`（`Y_GAP = 34`，40 MHz SPI2 DMA 双缓冲脏矩形刷新）<br>`MOSI = GPIO 45` · `SCLK = GPIO 40` · `CS = GPIO 42` · `DC = GPIO 41` · `RST = GPIO 39` · `BL = GPIO 48` |
+| **WS2812 RGB 灯** | `GPIO 38`（RMT 10 MHz，同步 R 峰波形或红屏告警） |
+| **物理按键（`BOOT`）** | `GPIO 0`（低电平有效，内部上拉，25 ms 消抖） |
+| **主机通信** | 原生 ESP32-S3 USB-Serial/JTAG CDC（`/dev/cu.usbmodem*`，UTF-8 NDJSON，单行 ≤ 512 B） |
 
-完整通信协议见 **[`docs/protocol.md`](docs/protocol.md)**。
+完整串口协议规范见：**[`docs/protocol.md`](docs/protocol.md)**。
 
 ---
 
-## 安全红线与零封号风险原则
+## 安全与零 ToS 风险准则
 
-* **默认零监控（Opt-In）**：首次启动入列名单为空 `[]`，仅监控和冻结你明确勾选的目标。
-* **零网络劫持**：不架设本地反向代理，不安装自签证书，不拦截或篡改任何模型 API 流量。
-* **系统核心硬保护**：macOS 核心守护进程、WindowServer、Finder、Terminal 及用户自定义排除项严禁被 `SIGSTOP`；若某入列进程与受保护进程共享同一个 PGID，整组安全跳过。
-* **离线失效关闭（Fail-Closed）**：若开启了高危闸门但 `PulseKeyApp` 未运行，`pulsekey-gate` 仍会在本地校验规则并自动拦截高危指令（退出码 `77`）。
-* **只读元数据**：T3 Code 多轨解析严格以只读方式读取本地 SQLite，且面板隐藏时自动停止轮询。
+* **默认零入列（Opt-In）**：首次启动监控列表严格为空 `[]`，绝不默认扫描或冻结任何未授权进程。
+* **零网络劫持**：不设本地反向代理、不装 TLS/MITM 证书、不拦截也不篡改任何大模型 API 流量。
+* **系统核心硬保护**：macOS 核心守护进程、WindowServer、Finder、终端及用户自定义排除项均受硬保护；若已入列进程与任何受保护进程共享 PGID，软冻结将自动跳过整个 PGID。
+* **原生低空载**：纯 SwiftUI + AppKit 构建，弹窗与悬浮窗隐藏时自动卸载 `TimelineView` 并停止只读 SQLite 轮询，日常空载均摊仅 **~0.3%–2.3% CPU**。
 
 ---
 
@@ -192,28 +189,16 @@ $$\text{BPM} = \text{stateBaseline} + \min\bigl(\lfloor \text{CPU\%} \times 0.65
 ```text
 PulseKey/
 ├── macos/
-│   ├── Sources/PulseKeyCore/      # 进程雷达、ECG 数学、NDJSON 协议、冻结/闸门引擎、监护音频
-│   ├── Sources/PulseKeyApp/       # TVA 复古工业风 SwiftUI/AppKit 控制台、旋钮与机械推拉开关
-│   ├── Sources/PulseKeyGateCLI/   # `pulsekey-gate` 高危命令硬件联锁 CLI
-│   └── Tests/PulseKeyCoreTests/   # 54 项单元与集成测试
+│   ├── Sources/PulseKeyCore/      # 进程雷达、ECG 数学模型、NDJSON 协议、软冻结/闸门引擎、心跳音频
+│   ├── Sources/PulseKeyApp/       # TVA SwiftUI + AppKit 控制台、72 pt 旋钮、机械推拉开关
+│   ├── Sources/PulseKeyGateCLI/   # `pulsekey-gate` 高危命令物理签核 CLI 包装器
+│   └── Tests/PulseKeyCoreTests/   # 54 项核心单元与集成测试
 ├── firmware/
-│   ├── main/                      # ESP-IDF C11 固件（ST7789 DMA、ECG 合成、RMT RGB、CDC）
+│   ├── main/                      # ESP-IDF C11 固件（ST7789 DMA、心电合成、RMT RGB、USB-CDC）
 │   └── tests/                     # 宿主机 C11 逻辑与协议向量测试套件
 ├── scripts/
-│   └── package_app.sh             # 原子 Release 打包、TVA 图标生成与本地签名脚本
+│   └── package_app.sh             # Release 原子打包、TVA 图标生成与本地签名脚本
 └── docs/
-    ├── protocol.md                # USB-CDC NDJSON v1 协议与硬件引脚参考
-    └── assets/                    # 2× macOS 控制台渲染图与 ESP32 原生帧缓冲抓图
-```
-
----
-
-## 测试与验证
-
-```bash
-# macOS 核心、协议、音频、多轨、闸门与软冻结测试（54/54）
-swift test --package-path macos
-
-# 固件 C11 逻辑、ECG 波形合成、状态机与协议向量测试
-./firmware/tests/run_tests.sh
+    ├── protocol.md                # USB-CDC NDJSON v1 协议与引脚规范
+    └── assets/                    # 2× macOS 控制台高清图与 ESP32 源码原生帧缓冲渲染图
 ```

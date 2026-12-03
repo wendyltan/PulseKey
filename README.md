@@ -36,108 +36,110 @@
 
 ---
 
-## What the ESP32-S3 Hardware Does
-
-The USB-A dongle acts as a **zero-distraction physical instrument and hardware safety interlock** on your desk—even when your terminal or IDE is buried behind other windows:
-
-| Physical Interaction | Hardware Feedback / Action |
-| :--- | :--- |
-| **Glance at the 1.47" LCD** | 60 fps phosphor ECG with up to **3 color-coded concurrent lanes**, live BPM & status ticker, plus a customizable retro CRT boot welcome screen stored in NVS. |
-| **Peripheral RGB Pulse** | Onboard WS2812 LED (`GPIO 38`) flashes in sync with the latest R-peak color, or pulses rapid crimson during a high-risk gate alert. |
-| **Short-Press `BOOT`** | **One-Tap Focus Jump** — brings the highest-priority agent window to the front (`waiting > error > running > idle > frozen`). |
-| **Long-Press `BOOT` (500–2500 ms)** | **Hardware High-Risk Sign-Off** — approves a blocked destructive command intercepted by `pulsekey-gate` with an on-screen hold progress bar; releasing early or timing out aborts safely. |
-| **Unplug / Re-Plug Dongle** | **Physical Soft-Freeze Key** — unplugging immediately pauses explicitly enrolled agent process groups (`SIGSTOP`); plugging back in verifies the bound device MAC and resumes seamlessly (`SIGCONT`). |
-
----
-
 ## System Architecture
 
-PulseKey operates purely at the **OS process & local socket layer**—no local reverse proxy, no TLS interception, and no cloud relay.
+PulseKey runs a strictly local, bidirectional control loop between macOS OS-level telemetry and the ESP32-S3 hardware dongle—zero cloud relays, zero HTTPS proxies.
 
 ```mermaid
 flowchart LR
-    subgraph Host["macOS Host (Swift 6 · Native AppKit/SwiftUI)"]
-        Agents["Enrolled AI Agents<br/>(T3 Code / Codex CLI / Any App)"] -->|OS Process Tree CPU<br/>+ Read-Only T3 SQLite| Radar["ProcessRadar &<br/>RadarTelemetry"]
-        CLI["pulsekey-gate CLI"] <-->|Unix Socket<br/>gate.sock| Coord["PulseKeyCoordinator<br/>(Freeze / Focus / Gate / Audio)"]
-        Radar --> Coord
-        Coord -->|SIGSTOP / SIGCONT<br/>& Window Focus| Agents
-        Coord <--> UI["TVA MenuBar Console<br/>+ Floating NSPanel"]
+    subgraph Host["macOS Host (PulseKeyApp · MenuBarExtra + Floating NSPanel)"]
+        A["Enrolled AI Agents\n(T3 Code / Codex / CLI / Apps)"] -->|OS Process Tree CPU\n& Read-Only T3 SQLite| R["ProcessRadar &\nECG Telemetry Engine"]
+        GCLI["pulsekey-gate CLI\n(Opt-in Command Wrapper)"] -->|Unix Domain Socket\ngate.sock| G["High-Risk Rule Engine &\nGate Bridge"]
+        R --> C["PulseKeyCoordinator\n(Focus Jump · Soft-Freeze · Audio)"]
+        G --> C
+        C -.->|"SIGSTOP / SIGCONT\n(Unplug / Replug)"| A
+        C -.->|"NSRunningApplication\nActivate Window"| A
     end
 
-    subgraph Link["USB-Serial/JTAG CDC (NDJSON v1, ≤512B/line)"]
-        TX["Host → Device: pulse (10–20Hz) · gate · cfg · ping"]
-        RX["Device → Host: hello · btn (focus) · gate_resp · pong"]
+    subgraph Dongle["Waveshare ESP32-S3-LCD-1.47 (USB-A)"]
+        CDC["USB-Serial/JTAG CDC\nUTF-8 NDJSON v1"]
+        LCD["ST7789 320×172 LCD\n60 fps SPI DMA Phosphor ECG"]
+        LED["WS2812 RGB LED\n(GPIO 38 · R-Peak Sync)"]
+        BTN["Physical BOOT Button\n(GPIO 0 · Short / Long Press)"]
+        CDC --> LCD
+        CDC --> LED
+        BTN --> CDC
     end
 
-    subgraph Board["Waveshare ESP32-S3-LCD-1.47 (ESP-IDF C11)"]
-        SM["Session SM &<br/>ECG Synth"] --> LCD["ST7789 320×172<br/>60fps SPI DMA"]
-        SM --> RGB["WS2812 RGB<br/>GPIO 38 RMT"]
-        BTN["BOOT Button<br/>GPIO 0"] --> SM
-    end
-
-    Coord --> TX --> SM
-    SM --> RX --> Coord
+    C <-->|"/dev/cu.usbmodem*\n10–20 Hz pulse / gate / cfg / btn / hello"| CDC
 ```
 
-* **Synchronized Dual-Screen ECG**: The host samples a shared monotonic clock (`ecg_ms`) and per-lane phase offsets (`phase`) so the macOS console and ESP32-S3 LCD sweep in lockstep without phase jumps when BPM changes.
-* **Low-Overhead Idle Path**: Closing or hiding the popover/floating window unloads `TimelineView` and halts live SQLite detail polling—keeping host background CPU around **0.3%–2.3%**.
+* **Telemetry Upstream (Host → Device)**: `ProcessRadar` aggregates descendant process-tree CPU (`ppid → pid`) for explicitly enrolled agents and streams `pulse` NDJSON frames (with synchronized `ecg_ms` clock and up to 3 parallel lanes) over native USB-CDC.
+* **Physical Control Downstream (Device → Host)**: Short-pressing `BOOT` emits `btn` (`focus`) to raise the highest-priority agent window; long-pressing during an active `gate` emits `gate_resp` (`approve`) to unblock `pulsekey-gate`.
+* **Hardware Presence Interlock**: Unplugging the USB dongle triggers immediate EOF on the CDC descriptor, sending `SIGSTOP` only to enrolled non-protected process groups; re-plugging verifies the bound hardware MAC via `hello` before issuing `SIGCONT`.
+
+---
+
+## What the ESP32-S3 Dongle Does
+
+Even when your Mac menu-bar popover is closed, the physical dongle on your desk acts as an always-on instrument and hardware key:
+
+| Physical Interaction | What Happens |
+| :--- | :--- |
+| **Watch the 60 fps Screen** | Displays up to **3 color-coded phosphor ECG traces** (`HYD-H`, `SOL-H`, etc.) with live BPM readout, 6-channel status dots, and a custom retro CRT boot welcome screen persisted in NVS. |
+| **Glance at the RGB LED** | Onboard WS2812 (`GPIO 38`) pulses in exact sync with the latest R-peak wave color, or flashes rapid crimson during a High-Risk Gate alert. |
+| **Short-Press `BOOT` Button** | **One-Tap Focus Jump** — instantly brings the highest-priority agent window to the front (`waiting > error > running > idle > frozen`). |
+| **Hold `BOOT` Button (0.5–2.5 s)** | **Hardware High-Risk Sign-Off** — approves a destructive command intercepted by `pulsekey-gate` (progress bar fills on screen; release early to abort). |
+| **Unplug / Re-Plug USB Dongle** | **Physical Soft-Freeze Key** — unplugging freezes enrolled agents (`SIGSTOP`) when stepping away; plugging the same MAC-verified dongle back in resumes them seamlessly (`SIGCONT`). |
 
 ---
 
 ## 5-Minute Quick Start
 
-> **No ESP32-S3 board on hand?** You can still run **PulseKey in Mac-only mode** right away—the TVA menu-bar oscilloscope, floating window, multi-lane radar, heartbeat audio, and local `pulsekey-gate` interception all work without hardware attached.
+> **No ESP32-S3 board yet?** You can still build and run `PulseKeyApp` on macOS right away to use the TVA menu-bar oscilloscope, detachable floating monitor, audio heartbeat, and local `pulsekey-gate` confirmation flow. Plug in a flashed Waveshare ESP32-S3-LCD-1.47 anytime later—auto-discovery connects immediately.
 
-### Prerequisites
-* **macOS 14 (Sonoma)+** with **Xcode / Swift 6.0+**
-* *(Optional for hardware)* **Waveshare ESP32-S3-LCD-1.47 (USB-A)** + **ESP-IDF**
+### Step 1 · Build & Launch on macOS
 
-### Step 1 — Build & Install the macOS App
+Requires **macOS 14 (Sonoma)+** and **Xcode / Swift 6.0+**.
 
 ```bash
-git clone https://github.com/<your-username>/PulseKey.git
-cd PulseKey
-
-# Run the 54 Swift unit & integration tests
+# 1. Run all 54 Swift unit & integration tests
 swift test --package-path macos
 
-# Build Release binaries (PulseKeyApp + pulsekey-gate)
+# 2. Compile Release binaries (PulseKeyApp + pulsekey-gate)
 swift build -c release --package-path macos
 
-# Package & ad-hoc sign /Applications/PulseKey.app (embeds TVA icon & pulsekey-gate)
+# 3. Bundle & ad-hoc sign /Applications/PulseKey.app (embeds TVA icon & CLI)
 ./scripts/package_app.sh
 
-# Launch PulseKey in your menu bar
+# 4. Launch PulseKey
 open -a /Applications/PulseKey.app
 ```
 
-### Step 2 — *(Optional)* Flash the ESP32-S3 Firmware
+### Step 2 · Flash the ESP32-S3 Dongle *(Optional Hardware)*
+
+For **Waveshare ESP32-S3-LCD-1.47 (USB-A, non-touch)** with **ESP-IDF** configured:
 
 ```bash
 # Run host-side C11 firmware logic & protocol vector tests
 ./firmware/tests/run_tests.sh
 
-# Build & flash to Waveshare ESP32-S3-LCD-1.47 (requires ESP-IDF env)
+# Build & flash firmware
 ./firmware/build.sh
 idf.py -C firmware -p /dev/cu.usbmodem* flash
 ```
 
-Plug the dongle into your Mac. PulseKey automatically discovers `/dev/cu.usbmodem*`, completes the `hello` handshake, and switches the top status lamp to emerald **`ONLINE`**.
+### Step 3 · First-Launch Setup (3 Clicks)
 
-### Step 3 — First-Launch Setup (Opt-In by Default)
+1. **Enroll Your Agents (`AGENTS` tab)**: PulseKey is **opt-in by default** (empty list on first launch). Click **`+`** to pick running AI tools (`T3 Code`, `Codex CLI`, `Antigravity`, etc.)—nothing is monitored or frozen unless enrolled.
+2. **Verify Hardware & Self-Test (`DEVICE` tab)**: Confirm `/dev/cu.usbmodem*` shows **`ONLINE`** (emerald pilot lamp). Dial brightness with the 72 pt rotary knob, flip the mechanical `RGB LED` / `BEEP` switches, and click **`TEST DUAL`** or **`TEST GATE`** to verify live multi-lane ECG and crimson gate alerts.
+3. **Wrap High-Risk Commands (`pulsekey-gate`)**: Prefix sensitive agent or shell commands with the bundled CLI:
 
-1. **Enroll Agents (`AGENTS` deck)**: First-launch monitoring is strictly empty `[]`. Click **`+`** in the `AGENTS` tab and select the AI apps or CLIs you want to monitor (e.g., `T3 Code`, `Codex CLI`).
-2. **Verify Hardware & Self-Test (`DEVICE` deck)**: Dial the `72 pt` rotary brightness knob, toggle the mechanical `RGB LED` / `BEEP` slide switches, or click **`TEST DUAL`** (8-second dual-lane ECG preview) and **`TEST GATE`** (red alert confirmation demo).
-3. **Wrap High-Risk Shell Commands (`pulsekey-gate`)**:
-   ```bash
-   /Applications/PulseKey.app/Contents/MacOS/pulsekey-gate \
-     --agent "Codex CLI" -c "echo 'demo:' && rm -rf /tmp/nonexistent-demo"
-   ```
-   Safe commands run immediately; high-risk commands trigger the crimson alert and wait for a physical `BOOT` hold (or local approval/denial in the Mac console).
+```bash
+# Direct command wrapper
+/Applications/PulseKey.app/Contents/MacOS/pulsekey-gate \
+  --agent "Codex CLI" -- git push --force origin main
+
+# Shell command wrapper (zero-damage dry run)
+/Applications/PulseKey.app/Contents/MacOS/pulsekey-gate \
+  --agent "Codex CLI" -c "echo 'rm -rf ./demo'"
+```
+
+Safe commands pass through with zero friction; high-risk matches trigger the crimson Gate overlay (`168 BPM`). Hold `BOOT` to approve, or deny/timeout to abort with exit code `77`. If `PulseKeyApp` is offline while Gate Guard is enabled, matching high-risk commands **fail closed**.
 
 ---
 
-## Core Capabilities & Decks
+## Console Decks & Telemetry Mapping
 
 <div align="center">
   <img src="docs/assets/mac-agents-guard-showcase.png" alt="PulseKey macOS Console — AGENTS and GUARD decks" width="920" />
@@ -147,9 +149,7 @@ Plug the dongle into your Mac. PulseKey automatically discovers `/dev/cu.usbmode
 
 ### Heartbeat Rate Mapping
 
-`BPM` is driven directly by state baseline + aggregated process-tree CPU (`ppid → pid`):
-
-$$\text{BPM} = \text{stateBaseline} + \min\bigl(\lfloor \text{CPU\%} \times 0.65 \rfloor,\; 55\bigr)$$
+`BPM = stateBaseline + min(⌊CPU% × 0.65⌋, 55)` (plus `-7 / -14 BPM` lane offsets for parallel traces):
 
 | State | Baseline BPM | Signal Lamp | Trigger Condition |
 | :--- | :---: | :---: | :--- |
@@ -162,11 +162,9 @@ $$\text{BPM} = \text{stateBaseline} + \min\bigl(\lfloor \text{CPU\%} \times 0.65
 
 ---
 
-## Hardware Pinout & Protocol Reference
+## Hardware Pinout & Protocol
 
-Designed for the **Waveshare ESP32-S3-LCD-1.47 (USB-A, non-touch)** development board running pure C11 on **ESP-IDF** with double-buffered SPI DMA dirty-rectangle flushing at 60 fps.
-
-| Peripheral | Pin / Spec |
+| Peripheral | Pin / Spec (Waveshare ESP32-S3-LCD-1.47 USB-A) |
 | :--- | :--- |
 | **ST7789 LCD** | `172 × 320` physical → `320 × 172` logical landscape (`Y_GAP = 34`, 40 MHz SPI2 DMA)<br>`MOSI = GPIO 45` · `SCLK = GPIO 40` · `CS = GPIO 42` · `DC = GPIO 41` · `RST = GPIO 39` · `BL = GPIO 48` |
 | **WS2812 RGB LED** | `GPIO 38` (RMT 10 MHz, synced to latest R-peak or crimson gate alert) |
@@ -179,11 +177,10 @@ Full wire specification: **[`docs/protocol.md`](docs/protocol.md)**.
 
 ## Security & Zero-ToS-Risk Principles
 
-* **Opt-In by Default**: First-launch enrolled agent list is strictly empty `[]`. Nothing is monitored or frozen until you explicitly add it in the `AGENTS` deck.
+* **Opt-In by Default**: First-launch enrolled agent list is strictly empty `[]`.
 * **No Network Interception**: Zero local reverse proxies, zero TLS/MITM certificates, zero API payload inspection or tampering.
 * **Hard System Protection**: macOS core daemons, WindowServer, Finder, Terminal, and user-defined exclusions are strictly shielded from `SIGSTOP`—if an enrolled process shares a PGID with any protected process, the entire PGID is skipped.
-* **Fail-Closed High-Risk Gate**: If `PulseKeyApp` is offline while Gate Guard is enabled, matching high-risk commands wrapped by `pulsekey-gate` are blocked automatically with exit code `77`.
-* **Read-Only Metadata**: Optional T3 Code multi-lane inspection reads local SQLite metadata strictly read-only and pauses whenever the console UI is hidden.
+* **Low-Overhead Native UI**: Pure SwiftUI + AppKit (`MenuBarExtra` + detachable `NSPanel`) unloads `TimelineView` and halts read-only SQLite polling whenever hidden, idling at **~0.3%–2.3% CPU**.
 
 ---
 
@@ -204,16 +201,4 @@ PulseKey/
 └── docs/
     ├── protocol.md                # USB-CDC NDJSON v1 protocol & pinout reference
     └── assets/                    # 2× macOS console renders & native ESP32 framebuffer captures
-```
-
----
-
-## Testing & Verification
-
-```bash
-# macOS core, protocol, audio, multi-lane, gate & freeze tests (54/54)
-swift test --package-path macos
-
-# Firmware C11 logic, ECG synthesizer, state machine & protocol vectors
-./firmware/tests/run_tests.sh
 ```
