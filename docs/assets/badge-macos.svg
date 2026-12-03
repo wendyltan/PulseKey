@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="166" height="24" viewBox="0 0 166 24" role="img" aria-label="macOS: 14+ · SWIFT 6">
+  <defs>
+    <linearGradient id="bgL" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#221913"/>
+      <stop offset="100%" stop-color="#140E0B"/>
+    </linearGradient>
+    <linearGradient id="bgR" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B2B20"/>
+      <stop offset="100%" stop-color="#261B14"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <rect width="166" height="24" rx="4" ry="4"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect x="0" y="0" width="51" height="24" fill="url(#bgL)"/>
+    <rect x="51" y="0" width="115" height="24" fill="url(#bgR)"/>
+    <rect x="51" y="0" width="1" height="24" fill="#5A4331"/>
+  </g>
+  <rect x="0.75" y="0.75" width="164.5" height="22.5" rx="3.5" ry="3.5" fill="none" stroke="#6E523C" stroke-width="1.2"/>
+  <circle cx="62" cy="12.0" r="3.6" fill="#140E0B" stroke="#6E523C" stroke-width="0.8"/>
+  <circle cx="62" cy="12.0" r="2.6" fill="#D94E14"/>
+  <circle cx="61.2" cy="11.2" r="0.8" fill="#FFFFFF" fill-opacity="0.75"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="0.4" text-anchor="middle">
+    <text x="25.5" y="15.5" fill="#C9B89D">macOS</text>
+    <text x="117.5" y="15.5" fill="#F4B860">14+ · SWIFT 6</text>
+  </g>
+</svg>
