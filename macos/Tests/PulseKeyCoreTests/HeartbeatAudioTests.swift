@@ -37,33 +37,59 @@ final class HeartbeatAudioTests: XCTestCase {
 
     func testICUBeepHasASustainedCenterAndSmoothFades() {
         let tone = HeartbeatTone()
-        let samples = assertCleanTone(tone, duration: 0.036, frequency: 780)
-        let firstMillisecond = samples.prefix(48).map(abs).max() ?? 0
-        let center = samples[samples.count / 3..<samples.count * 2 / 3].map(abs).max() ?? 0
-        let lastMillisecond = samples.suffix(48).map(abs).max() ?? 0
-        XCTAssertLessThan(firstMillisecond, center * 0.3)
-        XCTAssertLessThan(lastMillisecond, center * 0.3)
-    }
-
-    private func assertCleanTone(_ tone: HeartbeatTone, duration: Double, frequency: Double) -> [Float] {
+        let sampleRate = HeartbeatTone.sampleRate
         let samples = (0..<tone.frameCount).map(tone.sample(at:))
-        XCTAssertEqual(Double(samples.count) / HeartbeatTone.sampleRate, duration, accuracy: 0.000_001)
+        let expectedFrameCount = Int(0.180 * sampleRate)
+        XCTAssertEqual(samples.count, expectedFrameCount)
+        guard samples.count == expectedFrameCount else { return }
         XCTAssertEqual(samples.first, 0)
         XCTAssertEqual(samples.last, 0)
         XCTAssertLessThan(abs(samples[1]), 0.000_1)
         XCTAssertLessThan(abs(samples[samples.count - 2]), 0.000_1)
-        XCTAssertTrue(samples.allSatisfy { $0.isFinite && abs($0) < 1 })
-        XCTAssertGreaterThan(samples.map(abs).max() ?? 0, 0.05)
+        XCTAssertTrue(samples.allSatisfy { $0.isFinite && abs($0) <= 0.129 })
         let largestStep = zip(samples, samples.dropFirst()).map { abs($1 - $0) }.max() ?? 0
         XCTAssertLessThan(largestStep, 0.025)
-        let crossings = samples.indices.dropFirst().filter { samples[$0 - 1] < 0 && samples[$0] > 0 }
+        let crossings = samples.indices.dropFirst().filter { samples[$0 - 1] < 0 && samples[$0] >= 0 }
         if let first = crossings.first, let last = crossings.last, first < last {
-            let measured = Double(crossings.count - 1) * HeartbeatTone.sampleRate / Double(last - first)
-            XCTAssertEqual(measured, frequency, accuracy: 5)
+            let measured = Double(crossings.count - 1) * sampleRate / Double(last - first)
+            XCTAssertEqual(measured, 880, accuracy: 5)
         } else {
             XCTFail("Expected multiple cycles of the carrier")
         }
-        return samples
+
+        func peak(from startMs: Double, to endMs: Double) -> Float {
+            let start = Int(startMs * sampleRate / 1_000)
+            let length = Int((endMs - startMs) * sampleRate / 1_000)
+            return samples.dropFirst(start).prefix(length).map(abs).max() ?? 0
+        }
+
+        let center = peak(from: 60, to: 110)
+        XCTAssertEqual(center, 0.12, accuracy: 0.002)
+        XCTAssertEqual(peak(from: 8, to: 9.5), center, accuracy: 0.002)
+        XCTAssertEqual(peak(from: 155, to: 156.5), center, accuracy: 0.002)
+        XCTAssertEqual(peak(from: 3.5, to: 4.5), center * 0.5, accuracy: 0.01)
+        XCTAssertEqual(peak(from: 168.5, to: 169.5), center * 0.5, accuracy: 0.01)
+        XCTAssertLessThan(peak(from: 0, to: 1), center * 0.05)
+        XCTAssertLessThan(peak(from: 179, to: 180), center * 0.01)
+
+        // The 50 ms steady window contains whole cycles of each harmonic.
+        let steady = samples.dropFirst(Int(0.060 * sampleRate)).prefix(Int(0.050 * sampleRate))
+        func amplitude(at frequency: Double) -> Double {
+            var sine = 0.0
+            var cosine = 0.0
+            for (frame, sample) in steady.enumerated() {
+                let phase = 2 * Double.pi * frequency * Double(frame) / sampleRate
+                sine += Double(sample) * sin(phase)
+                cosine += Double(sample) * cos(phase)
+            }
+            return 2 * hypot(sine, cosine) / Double(steady.count)
+        }
+
+        let fundamental = amplitude(at: 880)
+        XCTAssertEqual(amplitude(at: 2_640) / fundamental, 0.111, accuracy: 0.001)
+        XCTAssertEqual(amplitude(at: 4_400) / fundamental, 0.040, accuracy: 0.001)
+        XCTAssertLessThan(amplitude(at: 1_760) / fundamental, 0.001)
+        XCTAssertLessThan(amplitude(at: 3_520) / fundamental, 0.001)
     }
 
     func testRhythmOnlySchedulesAudibleStatesWhenEnabled() {
@@ -116,8 +142,11 @@ final class HeartbeatAudioTests: XCTestCase {
         engine.preview(at: start) { completed.set($0) }
         XCTAssertTrue(engine.needsAudio)
         XCTAssertEqual(output.playCount, 1)
-        engine.tick(at: start + .milliseconds(40))
+        engine.tick(at: start + .milliseconds(HeartbeatTone.durationMs - 1))
+        XCTAssertTrue(engine.needsAudio)
         XCTAssertEqual(output.playCount, 1)
+        engine.tick(at: start + .milliseconds(HeartbeatTone.durationMs))
+        XCTAssertTrue(engine.needsAudio)
         try XCTUnwrap(output.completion)()
         engine.finishPreview(try XCTUnwrap(completed.get()))
         XCTAssertFalse(engine.needsAudio)

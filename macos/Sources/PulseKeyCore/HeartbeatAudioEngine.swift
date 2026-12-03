@@ -31,17 +31,22 @@ struct HeartbeatRhythm: Equatable {
 
 struct HeartbeatTone {
     static let sampleRate = 48_000.0
-    static let durationMs = 36
+    static let durationMs = 180
 
     var frameCount: Int { Int(Self.sampleRate) * Self.durationMs / 1_000 }
 
     func sample(at frame: Int) -> Float {
         let time = Double(frame) / Self.sampleRate
         let remaining = Double(frameCount - 1 - frame) / Self.sampleRate
-        let fadeIn = fade(time / 0.005)
-        let fadeOut = fade(remaining / 0.009)
-        let phase = 2 * Double.pi * 780 * time
-        return Float(0.10 * fadeIn * fadeOut * sin(phase))
+        let fadeIn = fade(time / 0.008)
+        let fadeOut = fade(remaining / 0.022)
+        let phase = 2 * Double.pi * 880 * time
+        let thirdHarmonic = 0.111
+        let fifthHarmonic = 0.040
+        let carrier = sin(phase) + thirdHarmonic * sin(3 * phase) + fifthHarmonic * sin(5 * phase)
+        // At the carrier peak, the third harmonic subtracts and the fifth adds.
+        let gain = 0.12 / (1 - thirdHarmonic + fifthHarmonic)
+        return Float(gain * fadeIn * fadeOut * carrier)
     }
 
     private func fade(_ progress: Double) -> Double {
