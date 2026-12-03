@@ -115,7 +115,7 @@ struct ScopeHeader<Actions: View>: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 6) {
-                ScopePilotLamp(color: statusColor, lit: store.connectionStatus != .offline)
+                ScopePilotLamp(signal: statusSignal)
                 Text(store.connectionStatus.scopeLabel).scopeLegend()
             }
             .fixedSize()
@@ -135,12 +135,12 @@ struct ScopeHeader<Actions: View>: View {
         }
     }
 
-    private var statusColor: Color {
+    private var statusSignal: ScopeSignal {
         switch store.connectionStatus {
-        case .connected: ScopePalette.connected
-        case .frozen: ScopePalette.readout
-        case .gatePending: Color(hex: "#F23844")
-        case .offline: ScopePalette.muted
+        case .connected: .green
+        case .frozen: .amber
+        case .gatePending: .red
+        case .offline: .off
         }
     }
 }
@@ -256,6 +256,7 @@ private struct AgentRow: View {
     let onRemove: @MainActor @Sendable () -> Void
 
     var body: some View {
+        let signal = stateSignal
         HStack(spacing: 8) {
             Group {
                 if let icon {
@@ -274,7 +275,7 @@ private struct AgentRow: View {
                             .scopeListTitle()
                             .layoutPriority(1)
                         Spacer(minLength: 3)
-                        ScopePilotLamp(color: stateColor, lit: liveStatus != nil && agent.isEnabled)
+                        ScopePilotLamp(signal: signal, diameter: 11)
                         Text(statusLabel)
                             .font(ScopePalette.keyLegend)
                             .foregroundStyle(ScopePalette.muted)
@@ -282,8 +283,8 @@ private struct AgentRow: View {
                     }
                     GeometryReader { geometry in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(ScopePalette.muted.opacity(0.28))
-                            Capsule().fill(stateColor)
+                            Capsule().fill(signal.color.opacity(0.28))
+                            Capsule().fill(signal.color)
                                 .frame(width: geometry.size.width * activity)
                         }
                     }
@@ -325,12 +326,13 @@ private struct AgentRow: View {
         return liveStatus?.state.rawValue.uppercased() ?? "OFFLINE"
     }
 
-    private var stateColor: Color {
-        switch agent.isEnabled ? liveStatus?.state : nil {
-        case .running: ScopePalette.connected
-        case .waiting, .frozen: ScopePalette.readout
-        case .error: ScopePalette.alarm
-        case .idle, nil: ScopePalette.muted
+    private var stateSignal: ScopeSignal {
+        guard agent.isEnabled else { return .amber }
+        return switch liveStatus?.state {
+        case .running: .green
+        case .waiting, .frozen: .amber
+        case .error: .red
+        case .idle, nil: .off
         }
     }
 }
