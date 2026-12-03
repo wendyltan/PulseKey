@@ -106,12 +106,12 @@ func stroke(_ path: CGPath, _ pigment: CGColor, _ width: CGFloat) {
     context.strokePath()
 }
 
-func gradient(_ path: CGPath, _ colors: [CGColor], from top: CGFloat, to bottom: CGFloat) {
+func gradient(_ path: CGPath, _ colors: [CGColor], from top: CGFloat, to bottom: CGFloat, across: CGFloat = 0) {
     context.saveGState()
     context.addPath(path)
     context.clip()
     let blend = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: nil)!
-    context.drawLinearGradient(blend, start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: bottom), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    context.drawLinearGradient(blend, start: CGPoint(x: 0, y: top), end: CGPoint(x: across, y: bottom), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     context.restoreGState()
 }
 
@@ -122,141 +122,166 @@ func line(_ start: CGPoint, _ end: CGPoint) -> CGPath {
     return path
 }
 
-func screen(_ inset: CGFloat) -> CGPath {
-    outline(CGPoint(x: 324 + inset, y: 260 + inset)) { path in
-        path.addLine(to: CGPoint(x: 700 - inset, y: 260 + inset))
-        path.addQuadCurve(to: CGPoint(x: 741 - inset, y: 288 + inset), control: CGPoint(x: 731 - inset, y: 260 + inset))
-        path.addLine(to: CGPoint(x: 822 - inset, y: 541 - inset))
-        path.addQuadCurve(to: CGPoint(x: 797 - inset, y: 579 - inset), control: CGPoint(x: 834 - inset, y: 575 - inset))
-        path.addQuadCurve(to: CGPoint(x: 227 + inset, y: 579 - inset), control: CGPoint(x: 512, y: 610 - inset))
-        path.addQuadCurve(to: CGPoint(x: 202 + inset, y: 541 - inset), control: CGPoint(x: 190 + inset, y: 575 - inset))
-        path.addLine(to: CGPoint(x: 283 + inset, y: 288 + inset))
-        path.addQuadCurve(to: CGPoint(x: 324 + inset, y: 260 + inset), control: CGPoint(x: 293 + inset, y: 260 + inset))
+func roundedRect(_ rect: CGRect, radius: CGFloat) -> CGPath {
+    CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+}
+
+func disc(x: CGFloat, y: CGFloat, radius: CGFloat) -> CGPath {
+    CGPath(ellipseIn: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius), transform: nil)
+}
+
+let bakelite = color(0x3b2b20)
+let chassis = color(0x2c2018)
+let shadow = color(0x16100c)
+let puttyLight = color(0xd5ccb9)
+let putty = color(0xc9bea8)
+let orange = color(0xe85d1a)
+let phosphor = color(0x87f4cf)
+
+let shell = outline(CGPoint(x: 349, y: 92)) { path in
+    path.addLine(to: CGPoint(x: 675, y: 92))
+    path.addCurve(to: CGPoint(x: 926, y: 343), control1: CGPoint(x: 869, y: 92), control2: CGPoint(x: 926, y: 149))
+    path.addLine(to: CGPoint(x: 926, y: 669))
+    path.addCurve(to: CGPoint(x: 675, y: 920), control1: CGPoint(x: 926, y: 863), control2: CGPoint(x: 869, y: 920))
+    path.addLine(to: CGPoint(x: 349, y: 920))
+    path.addCurve(to: CGPoint(x: 98, y: 669), control1: CGPoint(x: 155, y: 920), control2: CGPoint(x: 98, y: 863))
+    path.addLine(to: CGPoint(x: 98, y: 343))
+    path.addCurve(to: CGPoint(x: 349, y: 92), control1: CGPoint(x: 98, y: 149), control2: CGPoint(x: 155, y: 92))
+}
+context.saveGState()
+context.setShadow(offset: CGSize(width: 0, height: -17), blur: 33, color: color(0x16100c, alpha: 0.54))
+fill(shell, shadow)
+context.restoreGState()
+gradient(shell, [color(0x4e392c), bakelite, chassis, shadow], from: 92, to: 920, across: 160)
+context.saveGState()
+context.addPath(shell)
+context.clip()
+let rim = shell.copy(strokingWithWidth: 22, lineCap: .round, lineJoin: .round, miterLimit: 1)
+gradient(rim, [color(0x81634b), color(0x513827), shadow], from: 92, to: 920, across: 210)
+context.restoreGState()
+stroke(shell, color(0x16100c, alpha: 0.86), 4)
+
+let plate = roundedRect(CGRect(x: 145, y: 139, width: 734, height: 718), radius: 151)
+context.saveGState()
+context.setShadow(offset: CGSize(width: 0, height: -6), blur: 11, color: color(0x16100c, alpha: 0.7))
+stroke(plate, shadow, 12)
+context.restoreGState()
+gradient(plate, [color(0xece0c8), color(0x5b4e40)], from: 139, to: 857)
+let face = roundedRect(CGRect(x: 152, y: 146, width: 720, height: 704), radius: 144)
+gradient(face, [puttyLight, putty, color(0xbfb195)], from: 146, to: 850, across: 160)
+
+// The panel uses the console's fine, seeded metal grain.
+context.saveGState()
+context.addPath(face)
+context.clip()
+let grain = CGMutablePath()
+var seed: UInt32 = 53
+for y in stride(from: 150, to: 850, by: 5) {
+    for x in stride(from: 152, to: 872, by: 7) {
+        seed = seed &* 1_664_525 &+ 1_013_904_223
+        let dx = Int((seed >> 24) & 3)
+        let dy = Int((seed >> 16) & 3)
+        let width = Int((seed >> 8) & 3) + 1
+        grain.addRect(CGRect(x: x + dx, y: y + dy, width: width, height: 1))
+    }
+}
+fill(grain, color(0x2a211a, alpha: 0.12))
+context.restoreGState()
+
+for x: CGFloat in [218, 806] {
+    for y: CGFloat in [202, 800] {
+        fill(disc(x: x, y: y + 2, radius: 16), color(0x5b4e40))
+        gradient(disc(x: x, y: y, radius: 14),
+                 [color(0xf9e9c7), color(0x96846a), color(0x675640)], from: y - 14, to: y + 14)
+        stroke(line(CGPoint(x: x - 8, y: y + 4), CGPoint(x: x + 8, y: y - 4)), shadow, 3)
     }
 }
 
-context.saveGState()
-context.setShadow(offset: .zero, blur: 38, color: color(0x01060b, alpha: 0.44))
-fill(CGPath(ellipseIn: CGRect(x: 142, y: 730, width: 740, height: 119), transform: nil),
-     color(0x01060b, alpha: 0.36))
-context.restoreGState()
-
-let body = outline(CGPoint(x: 214, y: 297)) { path in
-    path.addLine(to: CGPoint(x: 810, y: 297))
-    path.addLine(to: CGPoint(x: 920, y: 691))
-    path.addQuadCurve(to: CGPoint(x: 884, y: 787), control: CGPoint(x: 946, y: 755))
-    path.addCurve(to: CGPoint(x: 140, y: 787), control1: CGPoint(x: 691, y: 864), control2: CGPoint(x: 333, y: 864))
-    path.addQuadCurve(to: CGPoint(x: 104, y: 691), control: CGPoint(x: 78, y: 755))
-}
-gradient(body, [color(0x354654), color(0x15232e), color(0x243341), color(0x0b1018)], from: 564, to: 848)
-stroke(body, color(0x080e16), 7)
-
-let frontLip = CGMutablePath()
-frontLip.move(to: CGPoint(x: 111, y: 725))
-frontLip.addQuadCurve(to: CGPoint(x: 151, y: 766), control: CGPoint(x: 110, y: 749))
-frontLip.addCurve(to: CGPoint(x: 873, y: 766), control1: CGPoint(x: 337, y: 833), control2: CGPoint(x: 687, y: 833))
-frontLip.addQuadCurve(to: CGPoint(x: 913, y: 725), control: CGPoint(x: 914, y: 749))
-stroke(frontLip, color(0x0a131c), 7)
-
-let cap = outline(CGPoint(x: 293, y: 181)) { path in
-    path.addLine(to: CGPoint(x: 731, y: 181))
-    path.addQuadCurve(to: CGPoint(x: 797, y: 223), control: CGPoint(x: 782, y: 181))
-    path.addLine(to: CGPoint(x: 905, y: 634))
-    path.addQuadCurve(to: CGPoint(x: 869, y: 684), control: CGPoint(x: 918, y: 675))
-    path.addCurve(to: CGPoint(x: 155, y: 684), control1: CGPoint(x: 656, y: 741), control2: CGPoint(x: 368, y: 741))
-    path.addQuadCurve(to: CGPoint(x: 119, y: 634), control: CGPoint(x: 106, y: 675))
-    path.addLine(to: CGPoint(x: 227, y: 223))
-    path.addQuadCurve(to: CGPoint(x: 293, y: 181), control: CGPoint(x: 242, y: 181))
-}
-gradient(cap, [color(0x738391), color(0x3b4a57), color(0x212e38), color(0x40505e)], from: 181, to: 717)
-stroke(cap, color(0x101923), 8)
-context.saveGState()
-context.addPath(cap)
-context.clip()
-stroke(cap, color(0xa3b9c7, alpha: 0.46), 13)
-context.restoreGState()
-
-let bezel = screen(0)
-gradient(bezel, [color(0x090e14), color(0x17212b), color(0x697c8a)], from: 260, to: 596)
-stroke(bezel, color(0x19242c), 5)
-
-let glass = screen(18)
-gradient(glass, [color(0x060e12), color(0x0c1c1c), color(0x03090c)], from: 275, to: 582)
-stroke(glass, color(0x040809), 8)
+let bezel = roundedRect(CGRect(x: 182, y: 231, width: 660, height: 412), radius: 96)
+gradient(bezel, [color(0x987554), bakelite, chassis, shadow], from: 231, to: 643, across: 115)
+stroke(bezel, color(0x2a211a), 5)
+let recess = roundedRect(CGRect(x: 202, y: 251, width: 620, height: 372), radius: 80)
+gradient(recess, [shadow, shadow, color(0x513827), color(0x674a36)], from: 251, to: 623)
+let glass = roundedRect(CGRect(x: 221, y: 267, width: 582, height: 333), radius: 65)
+fill(glass, color(0x000000))
 context.saveGState()
 context.addPath(glass)
 context.clip()
 
-for y in stride(from: 286, through: 583, by: 5) {
-    stroke(line(CGPoint(x: 215, y: y), CGPoint(x: 809, y: y)), color(0x000509, alpha: 0.24), 1)
+let grid = CGMutablePath()
+for x in stride(from: 256, through: 768, by: 64) {
+    grid.move(to: CGPoint(x: x, y: 267))
+    grid.addLine(to: CGPoint(x: x, y: 600))
 }
-for column in -4...4 {
-    let x = CGFloat(column)
-    stroke(line(CGPoint(x: 512 + x * 39, y: 267), CGPoint(x: 512 + x * 67, y: 591)),
-           color(0x589b80, alpha: column == 0 ? 0.58 : 0.26), column == 0 ? 3 : 1.5)
+for y in stride(from: 308, through: 596, by: 48) {
+    grid.move(to: CGPoint(x: 221, y: y))
+    grid.addLine(to: CGPoint(x: 803, y: y))
 }
-for row in 0...6 {
-    let y = 307 + row * 44
-    stroke(line(CGPoint(x: 214, y: y), CGPoint(x: 810, y: y)),
-           color(0x589b80, alpha: row == 3 ? 0.58 : 0.26), row == 3 ? 3 : 1.5)
-}
-for x in stride(from: 252, through: 780, by: 16) {
-    stroke(line(CGPoint(x: x, y: 435), CGPoint(x: x, y: 443)), color(0x73b397, alpha: 0.66), 1.5)
-}
-for y in stride(from: 296, through: 576, by: 12) {
-    stroke(line(CGPoint(x: 508, y: y), CGPoint(x: 516, y: y)), color(0x73b397, alpha: 0.66), 1.5)
-}
+stroke(grid, color(0x28424a, alpha: 0.66), 1.5)
 
-let reflection = outline(CGPoint(x: 277, y: 280)) { path in
-    path.addLine(to: CGPoint(x: 746, y: 280))
-    path.addLine(to: CGPoint(x: 276, y: 389))
-    path.addLine(to: CGPoint(x: 246, y: 389))
+let ticks = CGMutablePath()
+for x in stride(from: 240, through: 784, by: 16) {
+    ticks.move(to: CGPoint(x: x, y: 447))
+    ticks.addLine(to: CGPoint(x: x, y: 457))
 }
-gradient(reflection, [color(0xb6eee8, alpha: 0.13), color(0xb6eee8, alpha: 0)], from: 277, to: 390)
+for y in stride(from: 280, through: 584, by: 12) {
+    ticks.move(to: CGPoint(x: 507, y: y))
+    ticks.addLine(to: CGPoint(x: 517, y: y))
+}
+stroke(ticks, color(0x518c83, alpha: 0.55), 1.5)
+
+let reflection = outline(CGPoint(x: 221, y: 267)) { path in
+    path.addLine(to: CGPoint(x: 806, y: 267))
+    path.addQuadCurve(to: CGPoint(x: 221, y: 389), control: CGPoint(x: 502, y: 295))
+}
+gradient(reflection, [color(0xe4efee, alpha: 0.13), color(0xe4efee, alpha: 0)], from: 267, to: 384)
 
 let trace = CGMutablePath()
-trace.move(to: CGPoint(x: 253, y: 464))
-trace.addLine(to: CGPoint(x: 310, y: 464))
-trace.addCurve(to: CGPoint(x: 396, y: 464), control1: CGPoint(x: 340, y: 464), control2: CGPoint(x: 344, y: 423))
-trace.addLine(to: CGPoint(x: 439, y: 464))
-trace.addLine(to: CGPoint(x: 459, y: 477))
-trace.addLine(to: CGPoint(x: 490, y: 332))
-trace.addLine(to: CGPoint(x: 524, y: 514))
-trace.addQuadCurve(to: CGPoint(x: 556, y: 464), control: CGPoint(x: 541, y: 464))
-trace.addLine(to: CGPoint(x: 579, y: 464))
-trace.addCurve(to: CGPoint(x: 688, y: 464), control1: CGPoint(x: 611, y: 465), control2: CGPoint(x: 622, y: 392))
-trace.addLine(to: CGPoint(x: 773, y: 464))
-context.setShadow(offset: .zero, blur: 25, color: color(0x34ffa1, alpha: 0.9))
-stroke(trace, color(0x30ff9b, alpha: 0.35), 15)
-context.setShadow(offset: .zero, blur: 9, color: color(0x42ffb3))
-stroke(trace, color(0x5bffab), 10)
+trace.move(to: CGPoint(x: 263, y: 452))
+trace.addLine(to: CGPoint(x: 305, y: 452))
+trace.addCurve(to: CGPoint(x: 385, y: 452), control1: CGPoint(x: 331, y: 452), control2: CGPoint(x: 340, y: 379))
+trace.addLine(to: CGPoint(x: 407, y: 452))
+trace.addLine(to: CGPoint(x: 429, y: 470))
+trace.addLine(to: CGPoint(x: 465, y: 324))
+trace.addLine(to: CGPoint(x: 510, y: 536))
+trace.addQuadCurve(to: CGPoint(x: 551, y: 452), control: CGPoint(x: 535, y: 453))
+trace.addLine(to: CGPoint(x: 575, y: 452))
+trace.addCurve(to: CGPoint(x: 684, y: 452), control1: CGPoint(x: 608, y: 452), control2: CGPoint(x: 614, y: 347))
+trace.addLine(to: CGPoint(x: 751, y: 452))
+context.setShadow(offset: .zero, blur: 22, color: color(0x87f4cf, alpha: 0.8))
+stroke(trace, color(0x87f4cf, alpha: 0.24), 25)
 context.setShadow(offset: .zero, blur: 0, color: nil)
-stroke(trace, color(0xd3ffe6), 4)
+stroke(trace, phosphor, 19)
+stroke(trace, color(0xe4efee), 7)
+fill(disc(x: 751, y: 452, radius: 24), color(0x87f4cf, alpha: 0.26))
+fill(disc(x: 751, y: 452, radius: 13), color(0xffffff))
 context.restoreGState()
 
-let badge = outline(CGPoint(x: 759, y: 708)) { path in
-    path.addQuadCurve(to: CGPoint(x: 831, y: 693), control: CGPoint(x: 797, y: 703))
-    path.addQuadCurve(to: CGPoint(x: 848, y: 703), control: CGPoint(x: 845, y: 690))
-    path.addLine(to: CGPoint(x: 853, y: 739))
-    path.addQuadCurve(to: CGPoint(x: 842, y: 756), control: CGPoint(x: 855, y: 751))
-    path.addQuadCurve(to: CGPoint(x: 765, y: 776), control: CGPoint(x: 805, y: 769))
-    path.addQuadCurve(to: CGPoint(x: 750, y: 765), control: CGPoint(x: 751, y: 778))
-    path.addLine(to: CGPoint(x: 747, y: 725))
-    path.addQuadCurve(to: CGPoint(x: 759, y: 708), control: CGPoint(x: 746, y: 712))
+for y in stride(from: 711, through: 773, by: 31) {
+    let slot = CGRect(x: 266, y: y, width: 256, height: 14)
+    fill(roundedRect(slot.offsetBy(dx: 0, dy: 3), radius: 7), color(0xece0c8, alpha: 0.75))
+    gradient(roundedRect(slot, radius: 7), [shadow, bakelite], from: CGFloat(y), to: CGFloat(y + 14))
 }
-gradient(badge, [color(0x0b1720), color(0x192a35)], from: 693, to: 775)
-stroke(badge, color(0x647886, alpha: 0.7), 3)
-let keyhole = outline(CGPoint(x: 794, y: 738)) { path in
-    path.addCurve(to: CGPoint(x: 804, y: 717), control1: CGPoint(x: 783, y: 732), control2: CGPoint(x: 790, y: 717))
-    path.addCurve(to: CGPoint(x: 811, y: 735), control1: CGPoint(x: 816, y: 717), control2: CGPoint(x: 819, y: 729))
-    path.addLine(to: CGPoint(x: 818, y: 749))
-    path.addLine(to: CGPoint(x: 792, y: 755))
+
+let badge = roundedRect(CGRect(x: 620, y: 671, width: 162, height: 150), radius: 46)
+gradient(badge, [shadow, chassis, color(0x866a50)], from: 671, to: 821)
+let well = roundedRect(CGRect(x: 628, y: 678, width: 146, height: 134), radius: 39)
+gradient(well, [shadow, color(0x231710), bakelite], from: 678, to: 812)
+
+let keyhole = outline(CGPoint(x: 678, y: 747)) { path in
+    path.addCurve(to: CGPoint(x: 701, y: 690), control1: CGPoint(x: 652, y: 730), control2: CGPoint(x: 663, y: 690))
+    path.addCurve(to: CGPoint(x: 724, y: 747), control1: CGPoint(x: 739, y: 690), control2: CGPoint(x: 750, y: 730))
+    path.addLine(to: CGPoint(x: 742, y: 795))
+    path.addQuadCurve(to: CGPoint(x: 734, y: 802), control: CGPoint(x: 744, y: 802))
+    path.addLine(to: CGPoint(x: 668, y: 802))
+    path.addQuadCurve(to: CGPoint(x: 660, y: 795), control: CGPoint(x: 658, y: 802))
 }
 context.saveGState()
-context.setShadow(offset: .zero, blur: 18, color: color(0xffb450, alpha: 0.9))
-fill(keyhole, color(0xffc575))
+context.setShadow(offset: .zero, blur: 17, color: color(0xe85d1a, alpha: 0.9))
+fill(keyhole, orange)
 context.restoreGState()
-stroke(keyhole, color(0xffdf9a), 2)
+gradient(keyhole, [color(0xffd085), color(0xff9f4a), orange], from: 690, to: 802)
+stroke(keyhole, color(0xff9f4a), 3)
 
 let image = NSBitmapImageRep(cgImage: context.makeImage()!)
 try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
