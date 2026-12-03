@@ -4,7 +4,7 @@
 
 # PULSEKEY · `UNIT PK-01`
 
-**面向 macOS + ESP32-S3 的复古工业风 AI Agent 实体心电监护仪、一键焦点唤醒器与物理安全签核钥匙。**
+**给你的 AI Agent 装上一颗看得见的心跳，和一把拔掉就能暂停的物理安全钥匙。TVA 复古工业控制台 + ESP32-S3 硬件狗。**
 
 [English](README.md) &nbsp;|&nbsp; **简体中文**
 

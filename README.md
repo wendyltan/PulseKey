@@ -4,7 +4,7 @@
 
 # PULSEKEY · `UNIT PK-01`
 
-**A retro-industrial physical pulse monitor, one-tap focus switcher, and hardware safety key for AI coding agents on macOS + ESP32-S3.**
+**Give your AI agents a real heartbeat—and a physical kill switch. A TVA-styled macOS oscilloscope + ESP32-S3 USB dongle with 60fps phosphor ECG, one-tap focus jump, and hold-to-approve safety gate.**
 
 **English** &nbsp;|&nbsp; [简体中文](README_ZH.md)
 
