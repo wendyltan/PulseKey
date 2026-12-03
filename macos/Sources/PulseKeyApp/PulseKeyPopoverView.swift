@@ -36,7 +36,7 @@ struct PulseKeyPopoverView: View {
 
                 if !store.requiresUnfreeze {
                     Button("PWR") { NSApplication.shared.terminate(nil) }
-                        .buttonStyle(ScopePushButtonStyle())
+                        .buttonStyle(ScopePushButtonStyle(dark: true))
                         .help("退出 PulseKey")
                 }
             }
@@ -67,8 +67,6 @@ struct PulseKeyPopoverView: View {
                             ScopeVent().padding(.trailing, 6)
                             Button("JUMP FOCUS") { store.triggerFocusJump() }
                                 .help("跳转到优先处理的应用")
-                            Button("FLOAT", action: onPopOut)
-                                .help("弹出悬浮窗")
                         }
                         .buttonStyle(ScopePushButtonStyle())
                         .layoutPriority(1)
@@ -107,6 +105,13 @@ struct ScopeHeader<Actions: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             ScopeNameplate()
+            Text("UNIT PK-01")
+                .font(ScopePalette.microLegend)
+                .tracking(0.6)
+                .foregroundStyle(ScopePalette.muted)
+                .shadow(color: ScopePalette.ivory.opacity(0.75), radius: 0, y: 0.5)
+                .fixedSize()
+                .accessibilityHidden(true)
             Spacer(minLength: 4)
 
             HStack(spacing: 6) {
@@ -207,7 +212,7 @@ private struct AgentsTabView: View {
                     VStack(spacing: 7) {
                         Text("NO CHANNELS PATCHED").scopeLegend()
                         Text("Use + ADD APP to select an app to monitor.")
-                            .font(ScopePalette.body)
+                            .font(ScopePalette.stencil)
                             .foregroundStyle(ScopePalette.muted)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -265,7 +270,9 @@ private struct AgentRow: View {
             Toggle(isOn: Binding(get: { agent.isEnabled }, set: onToggle)) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(verbatim: agent.displayName).font(ScopePalette.body).lineLimit(1)
+                        Text(verbatim: agent.displayName)
+                            .scopeListTitle()
+                            .layoutPriority(1)
                         Spacer(minLength: 3)
                         ScopePilotLamp(color: stateColor, lit: liveStatus != nil && agent.isEnabled)
                         Text(statusLabel)
@@ -429,12 +436,12 @@ private struct GuardTabView: View {
                     get: { rule.isEnabled },
                     set: { store.toggleCustomRule(rule.id, enabled: $0) }
                 )) {
-                    HStack(spacing: 6) {
-                        Text(verbatim: rule.name).font(ScopePalette.body).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: rule.name).scopeListTitle()
                         Text(verbatim: rule.pattern)
                             .font(ScopePalette.readoutFont)
                             .foregroundStyle(ScopePalette.muted)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .toggleStyle(ScopeRockerSwitch())
@@ -470,9 +477,8 @@ private struct GuardTabView: View {
 
             if let regexError {
                 Text(verbatim: regexError)
-                    .font(ScopePalette.body)
+                    .scopeListTitle()
                     .foregroundStyle(ScopePalette.alarm)
-                    .lineLimit(1)
                     .help(regexError)
             }
         }
@@ -496,8 +502,7 @@ private struct GuardTabView: View {
                     ForEach(store.preferences.userExclusions) { item in
                         HStack {
                             Text(verbatim: item.processName)
-                                .font(ScopePalette.readoutFont)
-                                .lineLimit(1)
+                                .scopeListTitle()
                             Spacer()
                             Button("–") { store.removeUserExclusion(item.id) }
                                 .buttonStyle(ScopePushButtonStyle())
@@ -670,7 +675,7 @@ private struct HardwareTabView: View {
     private var portControls: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                Text("PORT").scopeLegend().help("PulseKey 串口")
+                Text("PORT").scopeLegend().fixedSize().help("PulseKey 串口")
                 Spacer(minLength: 0)
                 Button("SCAN") { store.refreshPorts() }
                     .help("重新扫描串口")
@@ -685,6 +690,7 @@ private struct HardwareTabView: View {
                 if store.availablePorts.isEmpty {
                     Text(verbatim: store.connectedPortPath ?? "NO DEVICE")
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
@@ -704,10 +710,12 @@ private struct HardwareTabView: View {
                         HStack(spacing: 4) {
                             Text(verbatim: store.connectedPortPath ?? "SELECT DEVICE")
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .truncationMode(.middle)
-                            Spacer(minLength: 3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 8, weight: .bold))
+                                .fixedSize()
                         }
                         .contentShape(Rectangle())
                     }
@@ -716,7 +724,7 @@ private struct HardwareTabView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Select serial port")
                     .accessibilityValue(store.connectedPortPath ?? "No port selected")
-                    .help("选择串口")
+                    .help(store.connectedPortPath ?? "选择串口")
                 }
 
                 if let mac = store.deviceMAC {
@@ -732,7 +740,7 @@ private struct HardwareTabView: View {
             .foregroundStyle(ScopePalette.readout)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .frame(height: 47, alignment: .topLeading)
+            .frame(height: 49, alignment: .topLeading)
             .scopeWell(cornerRadius: 4)
         }
     }
