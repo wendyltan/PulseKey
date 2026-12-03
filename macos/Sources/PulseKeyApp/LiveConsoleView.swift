@@ -7,23 +7,64 @@ struct LiveConsoleView: View {
     let isVisible: Bool
 
     var body: some View {
-        if isVisible && !store.liveConsoleCards.isEmpty {
-            ScopeScroll(limit: .infinity) {
-                VStack(spacing: 1) {
-                    ForEach(store.liveConsoleCards) { card in
-                        cardView(card)
+        Group {
+            if isVisible && !store.liveConsoleCards.isEmpty {
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(store.liveConsoleCards) { card in
+                            cardView(card)
+                        }
                     }
+                    .padding(5)
                 }
+            } else {
+                standby
             }
-        } else {
-            Text("NO ACTIVE AGENTS")
-                .font(ScopePalette.readoutFont)
-                .foregroundStyle(ScopePalette.readout)
-                .padding(.horizontal, 9)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                .scopeWell(cornerRadius: 4)
-                .help("暂无活动中的 Agent")
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scopeWell(cornerRadius: 6)
+    }
+
+    private var standby: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("STANDBY // NO ACTIVE AGENTS")
+                .font(ScopePalette.stencil)
+                .tracking(1)
+                .foregroundStyle(ScopePalette.readout)
+                .accessibilityAddTraits(.isHeader)
+
+            Rectangle().fill(ScopePalette.readout.opacity(0.24)).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 5) {
+                let count = store.preferences.enrolledAgents.filter(\.isEnabled).count
+                reading("CHANNELS", "\(count) MONITORED")
+                reading("DEVICE", deviceSummary)
+                reading("LAST EVENT", store.lastEventNote ?? "—")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var deviceSummary: String {
+        let status = store.connectionStatus.scopeLabel
+        guard let port = store.connectedPortPath else { return status }
+        let portName = URL(fileURLWithPath: port).lastPathComponent
+        return "\(status) / \(portName)"
+    }
+
+    private func reading(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .foregroundStyle(Color(hex: "#AC977C"))
+                .frame(width: 75, alignment: .leading)
+            Text(verbatim: value)
+                .foregroundStyle(ScopePalette.puttyLight)
+                .lineLimit(1)
+                .help(value)
+        }
+        .font(ScopePalette.readoutFont)
+        .accessibilityElement(children: .combine)
     }
 
     private func cardView(_ card: LiveConsoleCard) -> some View {
@@ -68,7 +109,7 @@ struct LiveConsoleView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .scopeWell(cornerRadius: 4)
+            .background(Color(hex: "#261D16"))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

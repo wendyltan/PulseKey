@@ -14,7 +14,7 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
         }
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 535),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
@@ -23,7 +23,7 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
         panel.titlebarAppearsTransparent = true
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.backgroundColor = NSColor(ScopePalette.chassis)
-        panel.contentMinSize = NSSize(width: 380, height: 440)
+        panel.contentMinSize = NSSize(width: 440, height: 500)
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.delegate = self
@@ -66,13 +66,13 @@ struct FloatingConsoleContent: View {
             }
 
             GeometryReader { geometry in
-                let hasActivity = isVisible && !store.liveConsoleCards.isEmpty
-                let consoleReserve: CGFloat = hasActivity ? 112 : 30
-                // Reserve space for the CRT header, gate footer, bezel and log spacing.
-                let traceHeight = geometry.size.height - consoleReserve - 86
-                VStack(spacing: 8) {
-                    ScopeDisplay(store: store, isVisible: isVisible, minimumTraceHeight: traceHeight)
+                let traceHeight = max(198, geometry.size.height * 0.55 - 42)
+                VStack(spacing: 9) {
+                    ScopeDisplay(store: store, isVisible: isVisible, traceHeight: traceHeight)
+                        .modifier(ScopeBezel())
                         .layoutPriority(1)
+                    ScopeVent(banks: 4)
+                        .padding(.horizontal, 7)
                     LiveConsoleView(store: store, isVisible: isVisible)
                 }
             }
