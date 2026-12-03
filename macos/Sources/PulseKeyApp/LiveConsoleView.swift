@@ -54,16 +54,16 @@ struct LiveConsoleView: View {
     }
 
     private func reading(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(label)
+                .scopeLegend()
                 .foregroundStyle(Color(hex: "#AC977C"))
                 .frame(width: 75, alignment: .leading)
             Text(verbatim: value)
+                .font(ScopePalette.readoutFont)
                 .foregroundStyle(ScopePalette.puttyLight)
-                .lineLimit(1)
-                .help(value)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .font(ScopePalette.readoutFont)
         .accessibilityElement(children: .combine)
     }
 
@@ -72,36 +72,40 @@ struct LiveConsoleView: View {
             store.triggerFocusJump(agentID: card.agentID)
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: card.tag)
                         .font(ScopePalette.readoutFont)
                         .foregroundStyle(Color(hex: card.color))
+                        .fixedSize()
                     Text(verbatim: card.title)
-                        .font(ScopePalette.readoutFont)
+                        .scopeListTitle()
                         .foregroundStyle(Color(hex: "#F1E2C7"))
-                        .lineLimit(1)
+                        .layoutPriority(1)
                     Spacer(minLength: 0)
                     if let startedAt = card.startedAt {
                         Text(startedAt, style: .timer)
                             .font(ScopePalette.readoutFont)
                             .foregroundStyle(ScopePalette.puttyLight)
+                            .fixedSize()
                     }
                     Image(systemName: "arrow.up.right")
                         .font(ScopePalette.readoutFont)
                         .foregroundStyle(ScopePalette.readout)
+                        .fixedSize()
                         .accessibilityHidden(true)
                 }
 
                 ForEach(card.operations) { operation in
-                    HStack(spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
                         Circle()
                             .fill(statusColor(operation.status))
                             .frame(width: 4, height: 4)
+                            .padding(.top, 5)
                             .accessibilityLabel(statusLabel(operation.status))
                         Text(verbatim: operation.summary)
                             .font(ScopePalette.readoutFont)
                             .foregroundStyle(ScopePalette.puttyLight)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .help(operation.summary)
                 }

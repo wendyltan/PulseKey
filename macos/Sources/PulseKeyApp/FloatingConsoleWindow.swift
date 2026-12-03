@@ -73,6 +73,7 @@ struct FloatingConsoleContent: View {
                         .layoutPriority(1)
                     ScopeVent(banks: 4)
                         .padding(.horizontal, 7)
+                        .layoutPriority(1)
                     LiveConsoleView(store: store, isVisible: isVisible)
                 }
             }

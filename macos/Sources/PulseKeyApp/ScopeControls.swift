@@ -11,17 +11,20 @@ enum ScopePalette {
     static let ink = Color(hex: "#2A211A")
     static let muted = Color(hex: "#5B4E40")
     static let readout = Color(hex: "#F4B860")
-    static let orange = Color(hex: "#E85D1A")
     static let glow = Color(hex: "#FF8C3A")
     static let connected = Color(hex: "#C9D173")
     static let alarm = Color(hex: "#B3212A")
 
+    static let ivory = Color(hex: "#F3E7CE")
+    static let tungsten = Color(hex: "#FFE29A")
+    static let ember = Color(hex: "#D94E14")
+
     static let wordmark = native("Futura-Medium", size: 17, fallback: .system(size: 17, weight: .bold))
     static let stencil = native("DINAlternate-Bold", size: 12, fallback: .system(size: 12, weight: .bold))
     static let keyLegend = native("DINAlternate-Bold", size: 11, fallback: .system(size: 11, weight: .bold))
+    static let microLegend = native("DINAlternate-Bold", size: 9, fallback: .system(size: 9, weight: .bold))
     static let readoutFont = native("PTMono-Regular", size: 11,
                                     fallback: .system(size: 11, design: .monospaced)).monospacedDigit()
-    static let body = Font.system(size: 12)
 
     // The CRT retains its original type and key styling.
     static let silk = Font.system(size: 10, weight: .semibold, design: .monospaced)
@@ -35,7 +38,9 @@ struct ScopeChassis: ViewModifier {
     func body(content: Content) -> some View {
         let shell = RoundedRectangle(cornerRadius: 15)
         let plate = RoundedRectangle(cornerRadius: 8)
+        let etching = RoundedRectangle(cornerRadius: 5)
         content
+            .font(ScopePalette.stencil)
             .foregroundStyle(ScopePalette.ink)
             .tint(ScopePalette.muted)
             .padding(.horizontal, 22)
@@ -56,6 +61,12 @@ struct ScopeChassis: ViewModifier {
                     .overlay {
                         plate.strokeBorder(.linearGradient(colors: [Color(hex: "#ECE0C8"), ScopePalette.muted],
                                                           startPoint: .top, endPoint: .bottom), lineWidth: 1.5)
+                    }
+                    .overlay {
+                        etching.strokeBorder(ScopePalette.ivory.opacity(0.88), lineWidth: 0.5)
+                            .padding(4.5)
+                        etching.strokeBorder(ScopePalette.muted.opacity(0.72), lineWidth: 0.5)
+                            .padding(4)
                     }
                     .padding(9)
             }
@@ -221,46 +232,56 @@ struct ScopeBezel: ViewModifier {
 struct ScopePushButtonStyle: ButtonStyle {
     var active = false
     var tall = false
+    var dark = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        let key = RoundedRectangle(cornerRadius: 3)
+        let socket = RoundedRectangle(cornerRadius: 4)
+        let skirt = RoundedRectangle(cornerRadius: 3)
+        let face = RoundedRectangle(cornerRadius: 2)
         let travel: CGFloat = configuration.isPressed ? 4 : (active ? 3 : 0)
+        let bevel = active ? [Color(hex: "#FFC578"), Color(hex: "#953714")]
+            : dark ? [Color(hex: "#85644C"), Color(hex: "#2E2018")]
+            : [Color(hex: "#FCF0D8"), Color(hex: "#A99675")]
+        let surface = dark ? [Color(hex: "#654831"), Color(hex: "#37261C")]
+            : [Color(hex: "#F3E8D1"), Color(hex: "#CFC0A3")]
         return configuration.label
             .font(tall ? ScopePalette.stencil : ScopePalette.keyLegend)
             .tracking(0.8)
-            .foregroundStyle(Color(hex: "#241A13"))
+            .foregroundStyle(dark && !active ? ScopePalette.ivory : ScopePalette.ink)
             .lineLimit(1)
             .padding(.horizontal, 8)
             .frame(height: tall ? 34 : 22)
             .fixedSize(horizontal: false, vertical: true)
             .background {
-                key.fill(.linearGradient(colors: active
-                    ? [Color(hex: "#FF9F4A"), ScopePalette.orange]
-                    : [Color(hex: "#E5DAC3"), Color(hex: "#C7B99D")],
-                    startPoint: .top, endPoint: .bottom))
-                .overlay {
-                    if active {
-                        key.fill(.radialGradient(colors: [Color(hex: "#FFD085"), .clear],
-                                                 center: .center, startRadius: 2, endRadius: tall ? 52 : 37))
+                skirt.fill(.linearGradient(colors: bevel, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay {
+                        face.fill(.linearGradient(colors: surface, startPoint: .top, endPoint: .bottom))
+                            .overlay {
+                                if active {
+                                    face.fill(.ellipticalGradient(
+                                        colors: [ScopePalette.tungsten, Color(hex: "#F89448"), ScopePalette.ember],
+                                        center: UnitPoint(x: 0.5, y: 0.38), endRadiusFraction: 0.55
+                                    ))
+                                }
+                            }
+                            .overlay {
+                                face.strokeBorder(.linearGradient(colors: [ScopePalette.ivory.opacity(0.66), .clear],
+                                                                 startPoint: .top, endPoint: .bottom), lineWidth: 0.5)
+                            }
+                            .padding(1.5)
                     }
-                }
-                .overlay {
-                    key.strokeBorder(.linearGradient(colors: [Color(hex: "#FFF1D5"), Color(hex: "#8F7E62")],
-                                                     startPoint: .top, endPoint: .bottom), lineWidth: 1)
-                }
-                .shadow(color: active ? ScopePalette.orange.opacity(0.55) : .clear, radius: 4)
             }
             .brightness(configuration.isPressed ? -0.08 : 0)
             .offset(y: travel)
             .padding(.bottom, 4)
             .background {
-                key.fill(.linearGradient(colors: active
-                    ? [ScopePalette.shadow, Color(hex: "#843812")]
-                    : [Color(hex: "#807059"), Color(hex: "#8F7E62")],
-                    startPoint: .top, endPoint: .bottom))
-                .shadow(color: ScopePalette.shadow.opacity(0.6), radius: 1, y: 1)
+                socket.fill(ScopePalette.shadow)
+                    .padding(-0.75)
+                    .shadow(color: ScopePalette.shadow.opacity(0.5), radius: 0.75, y: 1)
+                skirt.fill(.linearGradient(colors: [ScopePalette.shadow, bevel[1]],
+                                           startPoint: .top, endPoint: .bottom))
             }
             .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.52)
@@ -323,7 +344,7 @@ struct ScopeRockerSwitch: ToggleStyle {
         let face = RoundedRectangle(cornerRadius: 2)
         return VStack(spacing: 0) {
             rockerHalf("I", pressed: isOn, upper: true, lit: isOn)
-            rockerHalf("O", pressed: !isOn, upper: false, lit: isOn)
+            rockerHalf("O", pressed: !isOn, upper: false, lit: false)
         }
         .clipShape(face)
         .overlay { face.strokeBorder(ScopePalette.shadow.opacity(0.6), lineWidth: 0.5) }
@@ -344,19 +365,48 @@ struct ScopeRockerSwitch: ToggleStyle {
     }
 
     private func rockerHalf(_ legend: String, pressed: Bool, upper: Bool, lit: Bool) -> some View {
-        let low = lit ? Color(hex: "#C8652C") : Color(hex: "#8D7A5F")
-        let ridge = lit ? Color(hex: "#FFE0AF") : Color(hex: "#F3E7CF")
-        let face = lit ? Color(hex: "#FBA457") : Color(hex: "#CBBEA3")
-        let colors = pressed ? [low, face, ridge] : [ridge, face, low]
-        let height: CGFloat = large ? (pressed ? 20 : 26) : (pressed ? 10 : 14)
+        let seam: Alignment = upper ? .bottom : .top
+        let tip: Alignment = upper ? .top : .bottom
+        let height: CGFloat = large ? (pressed ? 20 : 26) : (pressed ? 11 : 13)
+        let relief: CGFloat = pressed ? 0 : (large ? 4 : 2)
+        let colors = pressed
+            ? [Color(hex: "#B8A88A"), Color(hex: "#E5D7B9"), ScopePalette.ivory]
+            : [ScopePalette.ivory, Color(hex: "#E6D9BE"), Color(hex: "#C6B595")]
+
         return Text(legend)
-            .font(large ? ScopePalette.stencil : ScopePalette.keyLegend)
+            .font(large ? ScopePalette.stencil : ScopePalette.microLegend)
             .foregroundStyle(ScopePalette.ink)
-            .shadow(color: ridge.opacity(0.7), radius: 0, y: 0.5)
-            .frame(width: large ? 34 : 22, height: height)
+            .shadow(color: ScopePalette.ivory, radius: 0, y: 0.5)
+            .frame(width: large ? 34 : 22, height: height - relief)
             .background {
-                LinearGradient(colors: colors, startPoint: upper ? .top : .bottom,
-                               endPoint: upper ? .bottom : .top)
+                LinearGradient(colors: colors, startPoint: upper == pressed ? .top : .bottom,
+                               endPoint: upper == pressed ? .bottom : .top)
+            }
+            .overlay(alignment: seam) {
+                Rectangle()
+                    .fill(upper ? ScopePalette.ivory : ScopePalette.shadow.opacity(0.52))
+                    .frame(height: upper ? 0.75 : 1)
+            }
+            .overlay(alignment: .trailing) {
+                if lit {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(.linearGradient(colors: [ScopePalette.ember, ScopePalette.tungsten, ScopePalette.glow],
+                                              startPoint: .top, endPoint: .bottom))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 1)
+                                .strokeBorder(ScopePalette.bakelite.opacity(0.75), lineWidth: 0.5)
+                        }
+                        .frame(width: large ? 7 : 5, height: large ? 6 : 4)
+                        .shadow(color: ScopePalette.glow.opacity(0.75), radius: 2)
+                        .padding(.trailing, large ? 4 : 2)
+                }
+            }
+            .frame(height: height, alignment: seam)
+            .background(alignment: tip) {
+                Rectangle()
+                    .fill(.linearGradient(colors: [Color(hex: "#8E795B"), ScopePalette.shadow],
+                                          startPoint: upper ? .bottom : .top, endPoint: upper ? .top : .bottom))
+                    .frame(height: relief)
             }
     }
 }
@@ -407,6 +457,12 @@ struct ScopeKeyStyle: ButtonStyle {
 extension View {
     func scopeLegend() -> some View {
         font(ScopePalette.stencil).tracking(0.8)
+    }
+
+    func scopeListTitle() -> some View {
+        font(ScopePalette.stencil)
+            .tracking(0.25)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     func scopeSection() -> some View {
@@ -519,43 +575,72 @@ struct ScopeRotaryKnob: View {
 
     private func dial(angle: Double) -> some View {
         ZStack {
+            Circle()
+                .fill(.linearGradient(colors: [Color(hex: "#755641"), ScopePalette.bakelite, ScopePalette.shadow],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay { Circle().strokeBorder(ScopePalette.shadow, lineWidth: 0.75) }
+                .shadow(color: ScopePalette.shadow.opacity(0.65), radius: 1.5, y: 2)
+                .frame(width: 55, height: 55)
             Canvas { context, size in
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
                 func point(radius: Double, angle: Double) -> CGPoint {
                     let radians = angle * .pi / 180
                     return CGPoint(x: center.x + sin(radians) * radius, y: center.y - cos(radians) * radius)
                 }
-                var graduations = Path()
+                var ticks = Path()
+                var majorTicks = Path()
                 for tick in -8...8 {
                     let degrees = Double(tick) * Self.sweep / 16
-                    graduations.move(to: point(radius: tick.isMultiple(of: 4) ? 29.5 : 32.5, angle: degrees))
-                    graduations.addLine(to: point(radius: 35, angle: degrees))
+                    let end = point(radius: 35, angle: degrees)
+                    if tick.isMultiple(of: 8) {
+                        majorTicks.move(to: point(radius: 29, angle: degrees))
+                        majorTicks.addLine(to: end)
+                    } else {
+                        ticks.move(to: point(radius: tick.isMultiple(of: 4) ? 30.5 : 32.5, angle: degrees))
+                        ticks.addLine(to: end)
+                    }
                 }
-                context.stroke(graduations, with: .color(ScopePalette.ink), lineWidth: 0.9)
+                context.stroke(ticks, with: .color(ScopePalette.muted), lineWidth: 0.85)
+                context.stroke(majorTicks.offsetBy(dx: 0, dy: 0.7), with: .color(ScopePalette.ivory), lineWidth: 1.5)
+                context.stroke(majorTicks, with: .color(ScopePalette.ink), lineWidth: 1.35)
+
+                var fluteShadows = Path()
+                var fluteHighlights = Path()
+                for flute in 0..<36 {
+                    let degrees = angle + Double(flute) * 10
+                    fluteShadows.move(to: point(radius: 22, angle: degrees + 2))
+                    fluteShadows.addLine(to: point(radius: 27, angle: degrees + 2))
+                    fluteHighlights.move(to: point(radius: 22, angle: degrees - 1))
+                    fluteHighlights.addLine(to: point(radius: 26.5, angle: degrees - 1))
+                }
+                let light = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: [Color(hex: "#C0906B"), Color(hex: "#60402E"), Color(hex: "#855E42")]),
+                    startPoint: CGPoint(x: 12, y: 12), endPoint: CGPoint(x: 61, y: 61)
+                )
+                context.stroke(fluteShadows, with: .color(ScopePalette.shadow), lineWidth: 1.3)
+                context.stroke(fluteHighlights, with: light, lineWidth: 1)
             }
             Circle()
-                .fill(.linearGradient(colors: [ScopePalette.shadow, ScopePalette.bakelite, ScopePalette.shadow],
-                                      startPoint: .top, endPoint: .bottom))
-                .shadow(color: ScopePalette.shadow.opacity(0.65), radius: 1.5, y: 2)
-                .frame(width: 55, height: 55)
-            ZStack {
-                ForEach(0..<36) { flute in
-                    RoundedRectangle(cornerRadius: 0.5)
-                        .fill(Color(hex: "#937253").opacity(0.65))
-                        .frame(width: 1.5, height: 5.5)
-                        .offset(y: -24.5)
-                        .rotationEffect(.degrees(Double(flute) * 10))
-                }
-            }
-            .rotationEffect(.degrees(angle))
-            Circle()
-                .fill(.linearGradient(colors: [Color(hex: "#735540"), ScopePalette.bakelite, ScopePalette.chassis],
+                .fill(.linearGradient(colors: [Color(hex: "#987255"), ScopePalette.shadow],
                                       startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay { Circle().strokeBorder(ScopePalette.shadow, lineWidth: 1.25) }
+                .overlay {
+                    Circle()
+                        .fill(.linearGradient(colors: [Color(hex: "#74533D"), ScopePalette.bakelite, ScopePalette.chassis],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .padding(1.75)
+                }
+                .overlay { Circle().strokeBorder(ScopePalette.shadow, lineWidth: 0.65) }
                 .overlay(alignment: .top) {
-                    RoundedRectangle(cornerRadius: 0.75)
-                        .fill(ScopePalette.glow)
-                        .frame(width: 3, height: 13)
+                    Capsule()
+                        .fill(ScopePalette.shadow)
+                        .overlay {
+                            Capsule()
+                                .fill(.linearGradient(colors: [ScopePalette.ember, ScopePalette.glow],
+                                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .padding(1)
+                        }
+                        .shadow(color: Color(hex: "#A47753"), radius: 0, x: 0.45, y: 0.55)
+                        .frame(width: 4, height: 14)
                         .padding(.top, 4)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .rotationEffect(.degrees(angle))

@@ -50,7 +50,7 @@ struct ProcessPickerPopover: View {
                         }
                     }
                 }
-                .frame(height: min(CGFloat(candidates.count) * 41, 252))
+                .frame(height: min(CGFloat(candidates.count) * 52, 252))
                 .padding(3)
                 .scopeSection()
             }
@@ -71,26 +71,27 @@ struct ProcessPickerPopover: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(sample.name).font(ScopePalette.body).lineLimit(1)
+                    Text(verbatim: sample.name).scopeListTitle()
                     if let bundle = sample.bundleIdentifier {
-                        Text(bundle)
+                        Text(verbatim: bundle)
                             .font(ScopePalette.readoutFont)
                             .foregroundStyle(ScopePalette.muted)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-
-                Spacer(minLength: 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if treeCPU >= 0.5 {
                     Text(String(format: "%.0f%%", treeCPU))
                         .font(ScopePalette.readoutFont)
                         .foregroundStyle(ScopePalette.muted)
+                        .fixedSize()
                 }
                 Image(systemName: "plus").foregroundStyle(ScopePalette.ink).accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
-            .frame(height: 40)
+            .padding(.vertical, 5)
+            .frame(minHeight: 40)
             .background(ScopePalette.panel, in: RoundedRectangle(cornerRadius: 4))
             .contentShape(Rectangle())
         }
