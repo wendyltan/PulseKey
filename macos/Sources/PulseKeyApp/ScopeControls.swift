@@ -38,11 +38,20 @@ enum ScopePalette {
 }
 
 struct ScopeChassis: ViewModifier {
+    var matchesContainer = true
+
     func body(content: Content) -> some View {
-        let shell = RoundedRectangle(cornerRadius: 15)
+        if matchesContainer {
+            chassis(content, shell: ContainerRelativeShape())
+        } else {
+            chassis(content, shell: RoundedRectangle(cornerRadius: 15))
+        }
+    }
+
+    private func chassis(_ content: Content, shell: some InsettableShape) -> some View {
         let plate = RoundedRectangle(cornerRadius: 8)
         let etching = RoundedRectangle(cornerRadius: 5)
-        content
+        return content
             .font(ScopePalette.stencil)
             .foregroundStyle(ScopePalette.ink)
             .tint(ScopePalette.muted)
@@ -77,7 +86,6 @@ struct ScopeChassis: ViewModifier {
                 shell.fill(.linearGradient(colors: [ScopePalette.bakelite, ScopePalette.chassis, ScopePalette.shadow],
                                            startPoint: .topLeading, endPoint: .bottomTrailing))
             }
-            .background(ScopePalette.shadow)
             .overlay {
                 shell.strokeBorder(.linearGradient(colors: [Color(hex: "#81634B"), ScopePalette.shadow],
                                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 2)
