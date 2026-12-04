@@ -3,6 +3,14 @@ import Foundation
 extension EnrolledAgent {
     var telemetryName: String { Self.cleanTelemetryName(displayName) }
 
+    func telemetryProcessName(_ name: String) -> String {
+        let lower = name.lowercased()
+        if lower.hasPrefix("language_server") || lower.hasPrefix("languageserver") {
+            return isAntigravity ? "Antigravity" : telemetryName
+        }
+        return Self.cleanTelemetryName(name)
+    }
+
     static func cleanTelemetryName(_ name: String) -> String {
         for suffix in [" (Beta)", " (Preview)", " (Canary)", " (Nightly)"] {
             if let range = name.range(of: suffix, options: [.anchored, .backwards, .caseInsensitive]) {
@@ -26,18 +34,21 @@ struct RadarTelemetry {
 struct LaneCandidate {
     let status: AgentLiveStatus
     let thread: T3ActiveThread?
+    let session: AntigravitySession?
     let bpmOffset: Int
 
-    init(status: AgentLiveStatus, thread: T3ActiveThread? = nil, bpmOffset: Int = 0) {
+    init(status: AgentLiveStatus, thread: T3ActiveThread? = nil, session: AntigravitySession? = nil, bpmOffset: Int = 0) {
         self.status = status
         self.thread = thread
+        self.session = session
         self.bpmOffset = bpmOffset
     }
 
-    var state: AgentState { thread == nil ? status.state : .running }
+    var state: AgentState { session?.state ?? (thread == nil ? status.state : .running) }
     var cpu: Double { status.totalCPUPercent }
 
     private var family: (tag: String, color: String) {
+        if thread == nil && status.agent.isAntigravity { return ("AGY", "#A855F7") }
         let process = EnrolledAgent.cleanTelemetryName(status.agent.processName)
         let identity = [thread?.model, thread?.provider, thread == nil ? process : nil]
             .compactMap { $0?.lowercased() }.joined(separator: " ")
@@ -121,10 +132,13 @@ struct LaneCandidate {
             }
             return "\(prefix)\(tag) \(model)"
         }
+        if session != nil {
+            return "\(prefix)AGY \(status.antigravitySessions.count)"
+        }
         let cpuSuffix = state == .running || state == .waiting
             ? String(format: " %.1f%%", locale: Locale(identifier: "en_US_POSIX"), cpu) : ""
         let name = state == .running || state == .waiting
-            ? EnrolledAgent.cleanTelemetryName(status.activeProcessName ?? status.agent.processName)
+            ? status.agent.telemetryProcessName(status.activeProcessName ?? status.agent.processName)
             : status.agent.telemetryName
         let process = ProtocolSanitizer.truncateASCII(name, maxChars: 28 - prefix.count - cpuSuffix.count)
             .trimmingCharacters(in: .whitespaces)

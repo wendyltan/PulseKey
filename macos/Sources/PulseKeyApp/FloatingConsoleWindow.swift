@@ -8,8 +8,7 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
 
     func show(store: PulseKeyStore) {
         if let panel {
-            if panel.isMiniaturized { panel.deminiaturize(nil) }
-            panel.makeKeyAndOrderFront(nil)
+            bringToFront(panel)
             return
         }
 
@@ -24,6 +23,7 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.backgroundColor = NSColor(ScopePalette.chassis)
         panel.contentMinSize = NSSize(width: 440, height: 500)
+        panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.delegate = self
@@ -36,6 +36,13 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
         self.panel = panel
         self.store = store
         panel.center()
+        bringToFront(panel)
+    }
+
+    private func bringToFront(_ panel: NSPanel) {
+        NSApp.activate()
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
+        panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
     }
 
@@ -48,7 +55,7 @@ final class FloatingConsoleWindow: NSObject, NSWindowDelegate {
 struct FloatingConsoleContent: View {
     let store: PulseKeyStore
     let onPin: (Bool) -> Void
-    @State private var pinned = false
+    @State private var pinned = true
     @State private var isVisible = false
 
     var body: some View {

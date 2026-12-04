@@ -1,5 +1,15 @@
 import Foundation
 
+func cleanLiveConsoleLine(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let clean = raw.unicodeScalars.map { scalar in
+        scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .format
+            ? " " : String(scalar)
+    }.joined()
+    let line = clean.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return line.isEmpty ? nil : String(line.prefix(120))
+}
+
 public struct LiveConsoleOperation: Identifiable, Equatable, Sendable {
     public enum Status: Sendable, Equatable {
         case running, completed, failed, waiting, unknown
@@ -104,6 +114,15 @@ extension ProcessRadar {
                                            tag: lane.tag, color: lane.preferredColor,
                                            title: detail?.title ?? status.agent.telemetryName,
                                            startedAt: detail?.startedAt, operations: detail?.operations ?? [])
+                }
+            }
+            if !status.antigravitySessions.isEmpty {
+                return status.antigravitySessions.map { session in
+                    let lane = LaneCandidate(status: status, session: session)
+                    return LiveConsoleCard(id: "agy:\(session.id)", agentID: status.id,
+                                           tag: lane.tag, color: lane.preferredColor,
+                                           title: session.title ?? status.agent.telemetryName,
+                                           startedAt: nil, operations: [])
                 }
             }
             guard status.state == .running || status.state == .waiting else { return [] }

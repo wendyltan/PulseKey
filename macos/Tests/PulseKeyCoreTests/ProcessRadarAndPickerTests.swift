@@ -214,7 +214,8 @@ final class ProcessRadarAndPickerTests: XCTestCase {
         XCTAssertEqual(status.matchingPIDs, [100])
         XCTAssertEqual(status.totalCPUPercent, 9.0, accuracy: 0.01)
         XCTAssertEqual(radar.buildPulseMessage(statuses: statuses, isSystemFrozen: false, hasActiveGate: false).msg,
-                       "RUN: language_server 9.0%")
+                       "RUN: Antigravity 9.0%")
+        XCTAssertEqual(status.activeProcessName, "Antigravity")
         XCTAssertEqual(evaluate(6, in: shellOnly)[0].state, .waiting)
         XCTAssertEqual(evaluate(9, in: shellOnly)[0].state, .waiting)
         XCTAssertEqual(evaluate(10, in: shellOnly)[0].state, .idle)
