@@ -182,24 +182,25 @@ public final class ProcessRadar: @unchecked Sendable {
                  exclusionPolicy: exclusionPolicy, now: now, readT3Threads: { _ in [] }).statuses
     }
 
-    static func isT3Eligible(
+    static func metadataEligibility(
         enrolledAgents: [EnrolledAgent],
         samples: [ProcessSample],
         isSystemFrozen: Bool,
         exclusionPolicy: ExclusionPolicy
-    ) -> Bool {
-        guard !isSystemFrozen else { return false }
+    ) -> (t3: Bool, antigravity: Bool) {
+        guard !isSystemFrozen else { return (false, false) }
         let enabled = enrolledAgents.filter(\.isEnabled)
-        guard !enabled.isEmpty else { return false }
+        let metadataAgents = enabled.filter { $0.isT3Code || $0.isAntigravity }
+        guard !metadataAgents.isEmpty else { return (false, false) }
         let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
         let hostPIDs = enrolledHostPIDs(enabled, samples: samples, childrenByPPID: childrenByPPID)
-        return enabled.contains { agent in
-            guard agent.isT3Code else { return false }
-            return samples.contains {
+        let eligible = metadataAgents.filter { agent in
+            samples.contains {
                 (agent.hasBundleIdentifier || !hostPIDs.contains($0.pid)) &&
                     agent.matches($0) && !exclusionPolicy.isProtected($0) && !$0.isStopped
             }
         }
+        return (eligible.contains(where: \.isT3Code), eligible.contains(where: \.isAntigravity))
     }
 
     func evaluate(
@@ -209,6 +210,7 @@ public final class ProcessRadar: @unchecked Sendable {
         exclusionPolicy: ExclusionPolicy,
         now: Date,
         includeConsole: Bool = false,
+        antigravityMetadata: AntigravityMetadata = .unavailable,
         readT3Threads: (Bool) -> [T3ActiveThread]
     ) -> (statuses: [AgentLiveStatus], threads: [T3ActiveThread]) {
         lock.lock()
@@ -231,6 +233,9 @@ public final class ProcessRadar: @unchecked Sendable {
             !isSystemFrozen && $0.agent.isT3Code && $0.roots.contains { !$0.isStopped }
         }?.agent.id
         let threads = readT3Threads(t3Owner != nil)
+        let antigravityOwner = matches.first {
+            !isSystemFrozen && $0.agent.isAntigravity && $0.roots.contains { !$0.isStopped }
+        }?.agent.id
 
         let statuses = matches.map { agent, roots in
             let pids = roots.map(\.pid)
@@ -240,6 +245,7 @@ public final class ProcessRadar: @unchecked Sendable {
             var activeProcess: String?
             var workers: [ProcessSample] = []
             var runStartedAt: Date?
+            var sessions: [AntigravitySession] = []
             var lastActivity = now
 
             let state: AgentState
@@ -256,6 +262,12 @@ public final class ProcessRadar: @unchecked Sendable {
             } else if agent.isT3Code {
                 state = agent.id == t3Owner && !threads.isEmpty ? .running : .idle
                 detail = state == .running ? "RUNNING THREADS: \(threads.count)" : "IDLE"
+            } else if agent.isAntigravity, case .available(let active) = antigravityMetadata {
+                // Keep indexing CPU out of the state, lane ranking and waveform while metadata is authoritative.
+                cpuActivity[agent.id] = nil
+                sessions = agent.id == antigravityOwner ? active : []
+                state = sessions.map(\.state).max { $0.focusPriority < $1.focusPriority } ?? .idle
+                detail = sessions.isEmpty ? "IDLE" : "ACTIVE SESSIONS: \(sessions.count)"
             } else {
                 let activityProcesses = Self.collectProcessTree(
                     roots: roots, childrenByPPID: childrenByPPID, exclusionPolicy: exclusionPolicy
@@ -291,7 +303,8 @@ public final class ProcessRadar: @unchecked Sendable {
                 cpuActivity[agent.id] = activity
                 runStartedAt = activity.runStartedAt
                 if state == .running || state == .waiting {
-                    activeProcess = activityProcesses.max(by: { $0.cpuPercent < $1.cpuPercent })?.name
+                    let busiest = activityProcesses.max(by: { $0.cpuPercent < $1.cpuPercent })
+                    activeProcess = busiest.map { agent.telemetryProcessName($0.name) }
                     if includeConsole {
                         let active = activityProcesses.filter { $0.cpuPercent > 0 }
                         let children = active.filter { !pids.contains($0.pid) }
@@ -308,6 +321,7 @@ public final class ProcessRadar: @unchecked Sendable {
             )
             status.activeWorkers = workers
             status.runStartedAt = runStartedAt
+            status.antigravitySessions = sessions
             return status
         }
         return (statuses, threads)
@@ -399,6 +413,8 @@ public final class ProcessRadar: @unchecked Sendable {
                     candidates.append(LaneCandidate(status: status, thread: thread,
                                                     bpmOffset: index * -7))
                 }
+            } else if !status.antigravitySessions.isEmpty {
+                candidates += status.antigravitySessions.map { LaneCandidate(status: status, session: $0) }
             } else if status.primaryPID != nil && (status.state == .running || status.state == .waiting) {
                 candidates.append(LaneCandidate(status: status))
             }

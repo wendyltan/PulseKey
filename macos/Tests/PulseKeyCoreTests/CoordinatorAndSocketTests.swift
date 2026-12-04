@@ -224,7 +224,9 @@ final class CoordinatorAndSocketTests: XCTestCase {
         let factory = FakeSerialConnectionFactory()
         let coordinator = PulseKeyCoordinator(
             preferencesStore: preferences, portDiscovery: discovery, connectionFactory: factory,
-            processSampler: sampler, windowActivator: StubWindowActivator()
+            processSampler: sampler, windowActivator: StubWindowActivator(),
+            antigravityMetadataReader: AntigravityMetadataReader(
+                databaseURL: tempDir.appendingPathComponent("missing-conversations.db"))
         )
         let restored = expectation(description: "Live lanes restored")
         let activated = DispatchSemaphore(value: 0)
@@ -247,7 +249,8 @@ final class CoordinatorAndSocketTests: XCTestCase {
         let live = coordinator.snapshot()
         XCTAssertEqual(live.laneAgentIDs, [codex.id, antigravity.id])
         XCTAssertEqual(coordinator.triggerFocusJump()?.targetPID, 100)
-        XCTAssertEqual(coordinator.triggerFocusJump(agentID: live.laneAgentIDs[1])?.targetPID, 200)
+        let secondaryAgent = try XCTUnwrap(live.laneAgentIDs.dropFirst().first)
+        XCTAssertEqual(coordinator.triggerFocusJump(agentID: secondaryAgent)?.targetPID, 200)
         coordinator.triggerDualLaneTest(durationSeconds: 0.35)
         XCTAssertEqual(previewed.wait(timeout: .now() + 1), .success)
         let demo = coordinator.snapshot()

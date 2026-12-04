@@ -98,7 +98,7 @@ public struct T3MetadataReader: Sendable {
                     Self.bind(key.threadID, to: statement, at: 1)
                     sqlite3_bind_int64(statement, 2, key.ordinal)
                 }, row: { statement in
-                    (runID: Self.text(statement, 0), title: Self.line(Self.text(statement, 1)),
+                    (runID: Self.text(statement, 0), title: cleanLiveConsoleLine(Self.text(statement, 1)),
                      startedAt: (2...5).lazy.compactMap { Self.date(Self.text(statement, Int32($0))) }.first)
                 }) else { return nil }
                 guard let summary = summaries.first else { continue }
@@ -156,9 +156,9 @@ public struct T3MetadataReader: Sendable {
         }, row: { statement in
             guard let type = text(statement, 1) else { return nil }
             let raw = text(statement, 3)
-            let summary = type == "command_execution" ? commandSummary(raw) : line(raw)
+            let summary = type == "command_execution" ? commandSummary(raw) : cleanLiveConsoleLine(raw)
             let label = summary ?? type.replacingOccurrences(of: "_", with: " ")
-            let target = line(text(statement, 4))
+            let target = cleanLiveConsoleLine(text(statement, 4))
             let operation = target.map { "\(label) · \($0)" } ?? label
             return LiveConsoleOperation(id: text(statement, 0) ?? "", type: type,
                                         status: LiveConsoleOperation.Status(sqliteValue: text(statement, 2)),
@@ -230,17 +230,7 @@ public struct T3MetadataReader: Sendable {
             of: #"(?i)(?:bearer\s+|(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key)[\w-]*)\s*(?:=|\s)\s*)\S.*"#,
             with: "•••", options: .regularExpression
         )
-        return line(redacted)
-    }
-
-    private static func line(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let clean = raw.unicodeScalars.map { scalar in
-            scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .format
-                ? " " : String(scalar)
-        }.joined()
-        let line = clean.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return line.isEmpty ? nil : String(line.prefix(120))
+        return cleanLiveConsoleLine(redacted)
     }
 
     private static func effort(in json: String?) -> String? {
@@ -263,41 +253,47 @@ extension EnrolledAgent {
     }
 }
 
-struct T3MetadataPoll {
-    private var threads: [T3ActiveThread] = []
+typealias T3MetadataPoll = MetadataPoll<[T3ActiveThread]>
+
+struct MetadataPoll<Value> {
+    private let fallback: Value
+    private var cached: Value
     private var nextRead = DispatchTime(uptimeNanoseconds: 0)
 
-    mutating func prepareRead(isEligible: Bool, now: DispatchTime) -> (shouldRead: Bool, cached: [T3ActiveThread]) {
+    init(fallback: Value) {
+        self.fallback = fallback
+        self.cached = fallback
+    }
+
+    mutating func prepareRead(isEligible: Bool, now: DispatchTime) -> (shouldRead: Bool, cached: Value) {
         guard isEligible else {
-            threads = []
+            cached = fallback
             nextRead = now
-            return (false, [])
+            return (false, cached)
         }
         if now >= nextRead {
             nextRead = now + .seconds(1)
-            return (true, threads)
+            return (true, cached)
         }
-        return (false, threads)
+        return (false, cached)
     }
 
-    mutating func commit(_ updated: [T3ActiveThread]?, isEligible: Bool) -> [T3ActiveThread] {
-        guard isEligible else {
-            threads = []
-            return []
+    mutating func commit(_ updated: Value?, isEligible: Bool) -> Value {
+        if !isEligible {
+            cached = fallback
+        } else if let updated {
+            cached = updated
         }
-        if let updated {
-            threads = updated
-        }
-        return threads
+        return cached
     }
 
-    mutating func update(
-        isEligible: Bool,
-        now: DispatchTime,
-        read: () -> [T3ActiveThread]?
-    ) -> [T3ActiveThread] {
+    mutating func update(isEligible: Bool, now: DispatchTime, read: () -> Value?) -> Value {
         let plan = prepareRead(isEligible: isEligible, now: now)
         guard plan.shouldRead else { return plan.cached }
         return commit(read(), isEligible: isEligible)
     }
+}
+
+extension MetadataPoll where Value == [T3ActiveThread] {
+    init() { self.init(fallback: []) }
 }

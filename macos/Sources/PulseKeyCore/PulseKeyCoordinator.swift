@@ -111,6 +111,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private let focusEngine: FocusJumpEngine
     private let t3MetadataReader: T3MetadataReader
     private var t3MetadataPoll = T3MetadataPoll()
+    private let antigravityMetadataReader: AntigravityMetadataReader
+    private var antigravityMetadataPoll = MetadataPoll<AntigravityMetadata>(fallback: .unavailable)
     private var liveConsolePoll = LiveConsolePoll()
 
     private var preferences: PulseKeyPreferences
@@ -159,7 +161,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         windowActivator: WindowActivator = MacOSWindowActivator(),
         socketPath: String = GateSocketDefaults.defaultSocketPath,
         handshakePingDelay: TimeInterval = 1.2,
-        t3MetadataReader: T3MetadataReader = T3MetadataReader()
+        t3MetadataReader: T3MetadataReader = T3MetadataReader(),
+        antigravityMetadataReader: AntigravityMetadataReader = AntigravityMetadataReader()
     ) {
         self.preferencesStore = preferencesStore
         self.portDiscovery = portDiscovery
@@ -170,6 +173,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         self.socketPath = socketPath
         self.handshakePingDelay = handshakePingDelay
         self.t3MetadataReader = t3MetadataReader
+        self.antigravityMetadataReader = antigravityMetadataReader
 
         self.radar = ProcessRadar()
         self.freezeController = FreezeController(signalSender: signalSender)
@@ -484,26 +488,39 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             (prefs: preferences, isFrozen: freezeController.isFrozen)
         }
         let policy = ExclusionPolicy(userExclusions: preSnapshot.prefs.userExclusions)
-        let isT3Eligible = ProcessRadar.isT3Eligible(
+        let eligibility = ProcessRadar.metadataEligibility(
             enrolledAgents: preSnapshot.prefs.enrolledAgents,
             samples: samples,
             isSystemFrozen: preSnapshot.isFrozen,
             exclusionPolicy: policy
         )
 
-        let threadPlan = lock.withLock {
-            t3MetadataPoll.prepareRead(isEligible: isT3Eligible, now: sampleTime)
+        let (threadPlan, antigravityPlan, includeTitles) = lock.withLock {
+            (t3MetadataPoll.prepareRead(isEligible: eligibility.t3, now: sampleTime),
+             antigravityMetadataPoll.prepareRead(isEligible: eligibility.antigravity, now: sampleTime),
+             liveConsolePoll.isVisible)
         }
         let updatedThreads = threadPlan.shouldRead ? t3MetadataReader.readRunningThreads() : nil
-        let threads = lock.withLock {
-            guard threadPlan.shouldRead else { return threadPlan.cached }
-            let currentEligible = ProcessRadar.isT3Eligible(
+        let updatedAntigravity = antigravityPlan.shouldRead
+            ? antigravityMetadataReader.readActiveSessions(includeTitles: includeTitles)
+            : nil
+        let (threads, antigravityMetadata) = lock.withLock {
+            guard threadPlan.shouldRead || antigravityPlan.shouldRead else {
+                return (threadPlan.cached, antigravityPlan.cached)
+            }
+            let currentEligibility = ProcessRadar.metadataEligibility(
                 enrolledAgents: preferences.enrolledAgents,
                 samples: samples,
                 isSystemFrozen: freezeController.isFrozen,
                 exclusionPolicy: ExclusionPolicy(userExclusions: preferences.userExclusions)
             )
-            return t3MetadataPoll.commit(updatedThreads, isEligible: currentEligible)
+            return (
+                threadPlan.shouldRead
+                    ? t3MetadataPoll.commit(updatedThreads, isEligible: currentEligibility.t3) : threadPlan.cached,
+                antigravityPlan.shouldRead
+                    ? antigravityMetadataPoll.commit(updatedAntigravity, isEligible: currentEligibility.antigravity)
+                    : antigravityPlan.cached
+            )
         }
 
         let detailPlan = lock.withLock {
@@ -534,7 +551,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             isSystemFrozen: isFrozen,
             exclusionPolicy: currentPolicy,
             now: now,
-            includeConsole: liveConsolePoll.isVisible
+            includeConsole: liveConsolePoll.isVisible,
+            antigravityMetadata: antigravityMetadata
         ) { eligible in
             eligible ? threads : []
         }
