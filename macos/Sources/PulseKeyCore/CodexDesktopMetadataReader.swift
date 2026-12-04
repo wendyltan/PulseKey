@@ -1,6 +1,10 @@
 import Foundation
 import SQLite3
 
+enum CodexThreadScope {
+    case desktop, cli
+}
+
 struct CodexDesktopThread: Equatable, Sendable {
     let id: String
     let model: String?
@@ -19,11 +23,23 @@ public struct CodexDesktopMetadataReader: Sendable {
     }
 
     /// A transient SQLite lock leaves the prior active-thread snapshot in place.
-    func readActiveThreads(now: Date = Date(), includeOperations: Bool = false) -> [CodexDesktopThread]? {
+    func readActiveThreads(
+        scope: CodexThreadScope = .desktop, now: Date = Date(), includeOperations: Bool = false
+    ) -> [CodexDesktopThread]? {
+        let scopeFilter = switch scope {
+        case .desktop:
+            "originator IN ('codex_work_desktop', 'Codex Desktop')"
+        case .cli:
+            """
+            (originator IN ('codex_exec', 'codex_cli_rs', 'codex_cli')
+                OR (coalesce(originator, '') NOT IN ('T3 Code', 'codex_work_desktop', 'Codex Desktop')
+                    AND source IN ('exec', 'cli')))
+            """
+        }
         let sql = """
             SELECT id, rollout_path, substr(model, 1, 128), substr(reasoning_effort, 1, 32), substr(title, 1, 512)
             FROM main.threads
-            WHERE originator IN ('codex_work_desktop', 'Codex Desktop')
+            WHERE \(scopeFilter)
                 AND archived = 0 AND ltrim(source) NOT LIKE '{%' AND updated_at >= ?
             ORDER BY updated_at DESC, id LIMIT 10
             """

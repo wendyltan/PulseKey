@@ -187,11 +187,11 @@ public final class ProcessRadar: @unchecked Sendable {
         samples: [ProcessSample],
         isSystemFrozen: Bool,
         exclusionPolicy: ExclusionPolicy
-    ) -> (t3: Bool, antigravity: Bool, codexDesktop: Bool) {
-        guard !isSystemFrozen else { return (false, false, false) }
+    ) -> (t3: Bool, antigravity: Bool, codexDesktop: Bool, codexCLI: Bool) {
+        guard !isSystemFrozen else { return (false, false, false, false) }
         let enabled = enrolledAgents.filter(\.isEnabled)
-        let metadataAgents = enabled.filter { $0.isT3Code || $0.isAntigravity || $0.isCodexDesktop }
-        guard !metadataAgents.isEmpty else { return (false, false, false) }
+        let metadataAgents = enabled.filter { $0.isT3Code || $0.isAntigravity || $0.isCodexDesktop || $0.isCodexCLI }
+        guard !metadataAgents.isEmpty else { return (false, false, false, false) }
         let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
         let hostPIDs = enrolledHostPIDs(enabled, samples: samples, childrenByPPID: childrenByPPID)
         let eligible = metadataAgents.filter { agent in
@@ -201,7 +201,7 @@ public final class ProcessRadar: @unchecked Sendable {
             }
         }
         return (eligible.contains(where: \.isT3Code), eligible.contains(where: \.isAntigravity),
-                eligible.contains(where: \.isCodexDesktop))
+                eligible.contains(where: \.isCodexDesktop), eligible.contains(where: \.isCodexCLI))
     }
 
     func evaluate(
@@ -213,6 +213,7 @@ public final class ProcessRadar: @unchecked Sendable {
         includeConsole: Bool = false,
         antigravityMetadata: AntigravityMetadata = .unavailable,
         codexDesktopThreads: [CodexDesktopThread] = [],
+        codexCLIThreads: [CodexDesktopThread] = [],
         readT3Threads: (Bool) -> [T3ActiveThread]
     ) -> (statuses: [AgentLiveStatus], threads: [T3ActiveThread]) {
         lock.lock()
@@ -242,12 +243,21 @@ public final class ProcessRadar: @unchecked Sendable {
         let codexDesktopOwner = matches.first {
             !isSystemFrozen && $0.agent.isCodexDesktop && $0.roots.contains { !$0.isStopped }
         }?.agent.id
+        let codexCLIOwner = matches.first {
+            !isSystemFrozen && $0.agent.isCodexCLI && $0.roots.contains { !$0.isStopped }
+        }?.agent.id
 
         let statuses = matches.map { agent, roots in
             let pids = roots.map(\.pid)
             let pgids = Array(Set(roots.map(\.pgid))).sorted()
             let allStopped = !roots.isEmpty && roots.allSatisfy(\.isStopped)
-            let desktopThreads = agent.id == codexDesktopOwner ? codexDesktopThreads : []
+            let codexThreads: [CodexDesktopThread] = if agent.id == codexDesktopOwner {
+                codexDesktopThreads
+            } else if agent.id == codexCLIOwner {
+                codexCLIThreads
+            } else {
+                []
+            }
             var totalCPU = 0.0
             var activeProcess: String?
             var workers: [ProcessSample] = []
@@ -312,7 +322,7 @@ public final class ProcessRadar: @unchecked Sendable {
                 if state == .running || state == .waiting {
                     let busiest = activityProcesses.max(by: { $0.cpuPercent < $1.cpuPercent })
                     activeProcess = busiest.map { agent.telemetryProcessName($0.name) }
-                    if includeConsole && desktopThreads.isEmpty {
+                    if includeConsole && codexThreads.isEmpty {
                         let active = activityProcesses.filter { $0.cpuPercent > 0 }
                         let children = active.filter { !pids.contains($0.pid) }
                         workers = Array((children.isEmpty ? active : children).sorted {
@@ -322,13 +332,13 @@ public final class ProcessRadar: @unchecked Sendable {
                 }
             }
 
-            // Keep the CPU debounce warm so ending a Desktop thread returns directly to the sampled state.
-            if !desktopThreads.isEmpty {
+            // Keep the CPU debounce warm so ending a Codex thread returns directly to the sampled state.
+            if !codexThreads.isEmpty {
                 state = .running
-                detail = "RUNNING THREADS: \(desktopThreads.count)"
+                detail = "RUNNING THREADS: \(codexThreads.count)"
                 totalCPU = 0
                 activeProcess = nil
-                runStartedAt = desktopThreads.first?.startedAt
+                runStartedAt = codexThreads.first?.startedAt
                 lastActivity = now
             }
 
@@ -339,7 +349,7 @@ public final class ProcessRadar: @unchecked Sendable {
             status.activeWorkers = workers
             status.runStartedAt = runStartedAt
             status.antigravitySessions = sessions
-            status.codexDesktopThreads = desktopThreads
+            status.codexThreads = codexThreads
             return status
         }
         return (statuses, threads)
@@ -433,9 +443,9 @@ public final class ProcessRadar: @unchecked Sendable {
                 }
             } else if !status.antigravitySessions.isEmpty {
                 candidates += status.antigravitySessions.map { LaneCandidate(status: status, session: $0) }
-            } else if !status.codexDesktopThreads.isEmpty {
-                for (index, thread) in status.codexDesktopThreads.prefix(PulseKeyProtocol.maxLanes).enumerated() {
-                    candidates.append(LaneCandidate(status: status, desktopThread: thread, bpmOffset: index * 7))
+            } else if !status.codexThreads.isEmpty {
+                for (index, thread) in status.codexThreads.prefix(PulseKeyProtocol.maxLanes).enumerated() {
+                    candidates.append(LaneCandidate(status: status, codexThread: thread, bpmOffset: index * 7))
                 }
             } else if status.primaryPID != nil && (status.state == .running || status.state == .waiting) {
                 candidates.append(LaneCandidate(status: status))

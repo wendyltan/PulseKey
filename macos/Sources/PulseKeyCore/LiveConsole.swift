@@ -179,10 +179,11 @@ extension ProcessRadar {
                                            startedAt: nil, operations: antigravityOperations[session.id] ?? [])
                 }
             }
-            if !status.codexDesktopThreads.isEmpty {
-                return status.codexDesktopThreads.map { thread in
-                    let lane = LaneCandidate(status: status, desktopThread: thread)
-                    return LiveConsoleCard(id: "codex-desktop:\(thread.id)", agentID: status.id,
+            if !status.codexThreads.isEmpty {
+                let namespace = status.agent.isCodexCLI ? "codex-cli" : "codex-desktop"
+                return status.codexThreads.map { thread in
+                    let lane = LaneCandidate(status: status, codexThread: thread)
+                    return LiveConsoleCard(id: "\(namespace):\(thread.id)", agentID: status.id,
                                            tag: lane.tag, color: lane.preferredColor,
                                            title: thread.title ?? status.agent.telemetryName,
                                            startedAt: thread.startedAt, operations: thread.operations)

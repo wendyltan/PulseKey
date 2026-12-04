@@ -115,6 +115,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var antigravityMetadataPoll = MetadataPoll<AntigravityMetadata>(fallback: .unavailable)
     private let codexDesktopMetadataReader: CodexDesktopMetadataReader
     private var codexDesktopMetadataPoll = MetadataPoll<[CodexDesktopThread]>(fallback: [])
+    private var codexCLIMetadataPoll = MetadataPoll<[CodexDesktopThread]>(fallback: [])
     private var liveConsolePoll = LiveConsolePoll()
 
     private var preferences: PulseKeyPreferences
@@ -499,10 +500,11 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             exclusionPolicy: policy
         )
 
-        let (threadPlan, antigravityPlan, codexDesktopPlan, includeDetails) = lock.withLock {
+        let (threadPlan, antigravityPlan, codexDesktopPlan, codexCLIPlan, includeDetails) = lock.withLock {
             (t3MetadataPoll.prepareRead(isEligible: eligibility.t3, now: sampleTime),
              antigravityMetadataPoll.prepareRead(isEligible: eligibility.antigravity, now: sampleTime),
              codexDesktopMetadataPoll.prepareRead(isEligible: eligibility.codexDesktop, now: sampleTime),
+             codexCLIMetadataPoll.prepareRead(isEligible: eligibility.codexCLI, now: sampleTime),
              liveConsolePoll.isVisible)
         }
         let updatedThreads = threadPlan.shouldRead ? t3MetadataReader.readRunningThreads() : nil
@@ -512,9 +514,12 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         let updatedCodexDesktop: [CodexDesktopThread]? = codexDesktopPlan.shouldRead
             ? codexDesktopMetadataReader.readActiveThreads(now: now, includeOperations: includeDetails)
             : nil
-        let (threads, antigravityMetadata, codexDesktopThreads) = lock.withLock {
-            guard threadPlan.shouldRead || antigravityPlan.shouldRead || codexDesktopPlan.shouldRead else {
-                return (threadPlan.cached, antigravityPlan.cached, codexDesktopPlan.cached)
+        let updatedCodexCLI: [CodexDesktopThread]? = codexCLIPlan.shouldRead
+            ? codexDesktopMetadataReader.readActiveThreads(scope: .cli, now: now, includeOperations: includeDetails)
+            : nil
+        let (threads, antigravityMetadata, codexDesktopThreads, codexCLIThreads) = lock.withLock {
+            guard threadPlan.shouldRead || antigravityPlan.shouldRead || codexDesktopPlan.shouldRead || codexCLIPlan.shouldRead else {
+                return (threadPlan.cached, antigravityPlan.cached, codexDesktopPlan.cached, codexCLIPlan.cached)
             }
             let currentEligibility = ProcessRadar.metadataEligibility(
                 enrolledAgents: preferences.enrolledAgents,
@@ -530,7 +535,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                     : antigravityPlan.cached,
                 codexDesktopPlan.shouldRead
                     ? codexDesktopMetadataPoll.commit(updatedCodexDesktop, isEligible: currentEligibility.codexDesktop)
-                    : codexDesktopPlan.cached
+                    : codexDesktopPlan.cached,
+                codexCLIPlan.shouldRead
+                    ? codexCLIMetadataPoll.commit(updatedCodexCLI, isEligible: currentEligibility.codexCLI)
+                    : codexCLIPlan.cached
             )
         }
 
@@ -576,7 +584,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             now: now,
             includeConsole: liveConsolePoll.isVisible,
             antigravityMetadata: antigravityMetadata,
-            codexDesktopThreads: codexDesktopThreads
+            codexDesktopThreads: codexDesktopThreads,
+            codexCLIThreads: codexCLIThreads
         ) { eligible in
             eligible ? threads : []
         }
