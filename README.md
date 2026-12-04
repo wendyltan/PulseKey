@@ -12,7 +12,7 @@
   <a href="#5-分钟快速上手"><img src="docs/assets/badge-macos.svg" alt="macOS 14+ · Swift 6" height="24" /></a>
   <a href="#esp32-s3-硬件狗能做什么"><img src="docs/assets/badge-esp32.svg" alt="ESP32-S3 ST7789 320x172 60FPS" height="24" /></a>
   <a href="docs/protocol.md"><img src="docs/assets/badge-protocol.svg" alt="USB-CDC NDJSON v1" height="24" /></a>
-  <a href="#第一步编译并安装-macos-应用"><img src="docs/assets/badge-tests.svg" alt="Tests 54/54 Passing" height="24" /></a>
+  <a href="#第一步编译并安装-macos-应用"><img src="docs/assets/badge-tests.svg" alt="Tests 75/75 Passing" height="24" /></a>
 </p>
 
 *零代理 · 零 MITM · 零 API 篡改 · 纯操作系统级遥测与物理硬件联锁*
@@ -23,7 +23,7 @@
 
 ## 仪器概览
 
-**PulseKey（`UNIT PK-01`）** 将原生 macOS 菜单栏示波控制台与拇指大小的 **Waveshare ESP32-S3-LCD-1.47（USB-A）** 硬件狗合二为一。整体视觉致敬中世纪模拟仪器与 TVA 胶木工业控制台，将后台运行的 AI 编程 Agent（`T3 Code`、`Codex CLI`、`Antigravity` 或任意你主动入列的 CLI / 应用）转化为桌面上看得见、听得着、按得到的实时脉搏与物理安全闸门。
+**PulseKey（`UNIT PK-01`）** 将原生 macOS 菜单栏示波控制台与拇指大小的 **Waveshare ESP32-S3-LCD-1.47（USB-A）** 硬件狗合二为一。整体视觉致敬中世纪模拟仪器与 TVA 胶木工业控制台，将后台运行的 AI 编程 Agent（`T3 Code`、`Antigravity`、`ChatGPT / Codex Desktop` 或任意你主动入列的 CLI / 应用）转化为桌面上看得见、听得着、按得到的实时脉搏与物理安全闸门。
 
 <div align="center">
   <img src="docs/assets/mac-console-showcase.png" alt="PulseKey macOS 控制台 — LIVE 与 DEVICE 面板" width="920" />
@@ -48,7 +48,7 @@ PulseKey 在本机 macOS 操作系统级遥测与 ESP32-S3 硬件之间建立纯
 ```mermaid
 flowchart LR
     subgraph Host["macOS 宿主端 (PulseKeyApp · 菜单栏弹窗 + 独立悬浮窗)"]
-        A["已入列 AI Agents\n(T3 Code / Codex / CLI / Apps)"] -->|进程树 CPU 采样\n与只读 T3 SQLite| R["ProcessRadar &\n心电遥测引擎"]
+        A["已入列 AI Agents\n(T3 Code / Antigravity / ChatGPT · Codex / CLI)"] -->|进程树 CPU 采样\n与只读本地 SQLite/JSONL| R["ProcessRadar &\n心电遥测引擎"]
         GCLI["pulsekey-gate CLI\n(可选高危命令包装器)"] -->|本地 Unix Socket\ngate.sock| G["高危规则引擎 &\n闸门桥接"]
         R --> C["PulseKeyCoordinator\n(焦点跳转 · 软冻结 · 心跳提示音)"]
         G --> C
@@ -69,7 +69,7 @@ flowchart LR
     C <-->|"/dev/cu.usbmodem*\n10–20 Hz pulse / gate / cfg / btn / hello"| CDC
 ```
 
-* **遥测下行（Mac → ESP32）**：`ProcessRadar` 聚合每个已入列 Agent 及其子进程树（`ppid → pid`）的 CPU 占用，按统一单调时钟（`ecg_ms`）以 10–20 Hz 通过原生 USB-CDC 推送最多 3 条并发心电轨。
+* **遥测下行（Mac → ESP32）**：`ProcessRadar` 聚合每个已入列 Agent 及其子进程树（`ppid → pid`）的 CPU 占用，并结合 `T3 Code`、`Antigravity`、`ChatGPT（Codex Desktop）` 的只读本地 SQLite / JSONL 元数据（云端推理等待期稳态保持 `RUNNING`、`LIVE` 面板实时展示工具调用流，缺失时平滑回退 CPU 采样），按统一单调时钟（`ecg_ms`）以 10–20 Hz 通过原生 USB-CDC 推送最多 3 条并发心电轨。
 * **物理控制上行（ESP32 → Mac）**：短按 `BOOT` 上报 `btn`（`focus`）一键把最需要处理的 Agent 窗口拉到前台；处于高危闸门时按住 `BOOT` 上报 `gate_resp`（`approve`）放行 `pulsekey-gate`。
 * **硬件在位联锁**：拔出 USB 硬件狗触发串口 EOF，立即仅向已入列且非受保护进程组发送 `SIGSTOP`；重新插回并经 `hello` 校验绑定 MAC 一致后自动发送 `SIGCONT` 无缝恢复。
 
@@ -91,14 +91,14 @@ flowchart LR
 
 ## 5 分钟快速上手
 
-> **暂时没有 ESP32-S3 开发板？** 你也可以直接编译运行 macOS 端 `PulseKeyApp`，先完整体验 TVA 复古菜单栏示波器、可置顶独立悬浮窗、监护仪心跳哔声以及本地 `pulsekey-gate` 拦截确认。后续随时插上刷好固件的 Waveshare ESP32-S3-LCD-1.47，即插即连。
+> **暂时没有 ESP32-S3 开发板？** 你也可以直接编译运行 macOS 端 `PulseKeyApp`，先完整体验 TVA 复古菜单栏示波器、点击 `FLOAT` 默认置顶拉前的独立悬浮窗、180 ms ICU 参考音色心跳哔声（880 Hz + 奇次谐波）以及本地 `pulsekey-gate` 拦截确认。后续随时插上刷好固件的 Waveshare ESP32-S3-LCD-1.47，即插即连。
 
 ### 第一步：编译并安装 macOS 应用
 
 环境要求：**macOS 14 (Sonoma)+** 与 **Xcode / Swift 6.0+**。
 
 ```bash
-# 1. 运行全量 Swift 单元与集成测试（54/54）
+# 1. 运行全量 Swift 单元与集成测试（75/75）
 swift test --package-path macos
 
 # 2. 编译 Release 产物（PulseKeyApp + pulsekey-gate）
@@ -126,7 +126,7 @@ idf.py -C firmware -p /dev/cu.usbmodem* flash
 
 ### 第三步：首次启动三步配置
 
-1. **在 `AGENTS` 页主动入列要监控的 Agent**：PulseKey 严格遵守 **默认 Opt-In（首次启动名单为空 `[]`）**。点击 **`+`** 勾选运行中的 AI 工具（`T3 Code`、`Codex CLI`、`Antigravity` 等），未入列的进程绝对不会被监控或冻结。
+1. **在 `AGENTS` 页主动入列要监控的 Agent**：PulseKey 严格遵守 **默认 Opt-In（首次启动名单为空 `[]`）**。点击 **`+`** 勾选运行中的 AI 工具（`T3 Code`、`Antigravity`、`ChatGPT / Codex Desktop` 等），未入列的进程绝对不会被监控或冻结。
 2. **在 `DEVICE` 页核验串口与自检**：确认 `/dev/cu.usbmodem*` 顶栏指示灯亮起翡翠绿 **`ONLINE`**；可旋转 72 pt 滚花旋钮调屏亮、上下推拉 `RGB LED` / `BEEP` 机械开关，并点击 **`TEST DUAL`** 或 **`TEST GATE`** 一键测试双轨心电与红屏签核。
 3. **用 `pulsekey-gate` 包装高危终端命令**：
 
@@ -161,7 +161,7 @@ idf.py -C firmware -p /dev/cu.usbmodem* flash
 | `FROZEN` | `45 BPM` | 琥珀黄（`#FFBE0B`） | 启用软冻结时拔出 USB 硬件狗 |
 | `IDLE` | `58 BPM` | 熄灭暗灰（`#5B4E40`） | 已入列 Agent 空闲待机 |
 | `WAITING` | `84 BPM` | 琥珀黄（`#FFBE0B`） | Agent 等待用户输入或确认 |
-| `RUNNING` | `118 BPM`（最高 `+55`） | 翡翠绿（`#22D968`） | 进程树活跃运行 / T3 并发线程执行中 |
+| `RUNNING` | `118 BPM`（最高 `+55`） | 翡翠绿（`#22D968`） | 进程树活跃运行 / T3 · Antigravity · Codex 活跃线程执行中 |
 | `ERROR` | `152 BPM` | 告警红（`#FF2E3B`） | Agent 运行异常报错 |
 | `GATE` | `168 BPM` | 告警红（`#FF2E3B`） | 高危命令拦截中，等待长按 `BOOT` 签核 |
 
@@ -185,7 +185,7 @@ idf.py -C firmware -p /dev/cu.usbmodem* flash
 * **默认零入列（Opt-In）**：首次启动监控列表严格为空 `[]`，绝不默认扫描或冻结任何未授权进程。
 * **零网络劫持**：不设本地反向代理、不装 TLS/MITM 证书、不拦截也不篡改任何大模型 API 流量。
 * **系统核心硬保护**：macOS 核心守护进程、WindowServer、Finder、终端及用户自定义排除项均受硬保护；若已入列进程与任何受保护进程共享 PGID，软冻结将自动跳过整个 PGID。
-* **原生低空载**：纯 SwiftUI + AppKit 构建，弹窗与悬浮窗隐藏时自动卸载 `TimelineView` 并停止只读 SQLite 轮询，日常空载均摊仅 **~0.3%–2.3% CPU**。
+* **原生低空载**：纯 SwiftUI + AppKit 构建，弹窗与悬浮窗隐藏时自动卸载 `TimelineView` 并停止只读 SQLite / JSONL 工具流轮询，日常空载均摊仅 **~0.3%–2.3% CPU**。
 
 ---
 
@@ -194,10 +194,10 @@ idf.py -C firmware -p /dev/cu.usbmodem* flash
 ```text
 PulseKey/
 ├── macos/
-│   ├── Sources/PulseKeyCore/      # 进程雷达、ECG 数学模型、NDJSON 协议、软冻结/闸门引擎、心跳音频
+│   ├── Sources/PulseKeyCore/      # 进程雷达、ECG 数学模型、只读元数据读取器、NDJSON 协议、软冻结/闸门引擎、心跳音频
 │   ├── Sources/PulseKeyApp/       # TVA SwiftUI + AppKit 控制台、72 pt 旋钮、机械推拉开关
 │   ├── Sources/PulseKeyGateCLI/   # `pulsekey-gate` 高危命令物理签核 CLI 包装器
-│   └── Tests/PulseKeyCoreTests/   # 54 项核心单元与集成测试
+│   └── Tests/PulseKeyCoreTests/   # 75 项核心单元与集成测试
 ├── firmware/
 │   ├── main/                      # ESP-IDF C11 固件（ST7789 DMA、心电合成、RMT RGB、USB-CDC）
 │   └── tests/                     # 宿主机 C11 逻辑与协议向量测试套件
