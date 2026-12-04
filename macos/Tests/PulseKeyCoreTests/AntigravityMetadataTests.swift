@@ -369,6 +369,43 @@ final class AntigravityMetadataTests: XCTestCase {
         }
     }
 
+    func testExclusiveWALLockRetainsOnlyActiveSessionsWithUnreadOperations() throws {
+        let tool = toolPayload(id: "call_read", name: "read_file", arguments: #"{"path":"App.swift"}"#)
+        try withDatabase("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB);
+            INSERT INTO steps VALUES (1, 132, 2, X'\(tool)');
+            """) { url, db in
+            let reader = AntigravityMetadataReader(databaseURL: url,
+                                                  conversationsDirectoryURL: url.deletingLastPathComponent())
+            let running = AntigravitySession(id: "conversations", state: .running, title: nil)
+            let ended = AntigravitySession(id: "ended", state: .running, title: nil)
+            let empty = AntigravitySession(id: "empty", state: .running, title: nil)
+            let firstRead = reader.readLiveOperations(for: [running]) { true }
+            let operations = try XCTUnwrap(firstRead[running.id] ?? nil)
+            XCTAssertEqual(operations.map(\.id), ["call_read"])
+
+            var poll = LiveConsolePoll()
+            poll.setVisible(true, on: .popover)
+            _ = poll.commit(t3: nil, antigravity: [running.id: operations, ended.id: operations, empty.id: operations],
+                            threads: [], sessions: [running, ended, empty])
+
+            try sql(db, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+            let sessions = [running, empty]
+            let locked = reader.readLiveOperations(for: sessions) { true }
+            XCTAssertTrue(locked.keys.contains(running.id))
+            XCTAssertNil(locked[running.id] ?? nil)
+            XCTAssertEqual(poll.commit(t3: nil, antigravity: locked, threads: [], sessions: sessions).antigravity,
+                           [running.id: operations, empty.id: []])
+
+            // WAL releases the exclusive lock after the writer next accesses the database.
+            try sql(db, "DELETE FROM steps; COMMIT; PRAGMA locking_mode=NORMAL; SELECT count(*) FROM steps;")
+            let cleared = reader.readLiveOperations(for: sessions) { true }
+            XCTAssertEqual(poll.commit(t3: nil, antigravity: cleared, threads: [], sessions: sessions).antigravity,
+                           [running.id: [], empty.id: []])
+        }
+    }
+
     private func toolPayload(id: String, name: String, arguments: String) -> String {
         func field(_ tag: UInt8, _ value: [UInt8]) -> [UInt8] {
             var length = value.count

@@ -68,10 +68,11 @@ public struct AntigravityMetadataReader: Sendable {
         }
     }
 
+    /// A nil value marks a transient failure for that session.
     func readLiveOperations(
         for sessions: [AntigravitySession], isVisible: () -> Bool
-    ) -> [String: [LiveConsoleOperation]] {
-        Dictionary(sessions.prefix(PulseKeyProtocol.maxLanes).compactMap { session -> (String, [LiveConsoleOperation])? in
+    ) -> [String: [LiveConsoleOperation]?] {
+        Dictionary(sessions.prefix(PulseKeyProtocol.maxLanes).compactMap { session -> (String, [LiveConsoleOperation]?)? in
             guard isVisible(), !session.id.isEmpty, session.id.utf8.allSatisfy({
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
             }) else { return nil }
@@ -80,14 +81,20 @@ public struct AntigravityMetadataReader: Sendable {
                 SELECT status, CASE WHEN length(step_payload) <= 262144 THEN step_payload END
                 FROM main.steps WHERE step_type = 132 ORDER BY idx DESC LIMIT 3
                 """
-            let operations = try? ReadOnlyMetadataDatabase.read(url, avoidSidecars: true) { db in
-                try ReadOnlyMetadataDatabase.select(db, sql) { statement -> LiveConsoleOperation? in
-                    guard let blob = sqlite3_column_blob(statement, 1) else { return nil }
-                    let bytes = UnsafeRawBufferPointer(start: blob, count: Int(sqlite3_column_bytes(statement, 1)))
-                    return Self.operation(from: bytes[...], status: sqlite3_column_int(statement, 0))
+            do {
+                let operations = try ReadOnlyMetadataDatabase.read(url, avoidSidecars: true) { db in
+                    try ReadOnlyMetadataDatabase.select(db, sql) { statement -> LiveConsoleOperation? in
+                        guard let blob = sqlite3_column_blob(statement, 1) else { return nil }
+                        let bytes = UnsafeRawBufferPointer(start: blob, count: Int(sqlite3_column_bytes(statement, 1)))
+                        return Self.operation(from: bytes[...], status: sqlite3_column_int(statement, 0))
+                    }
                 }
+                return (session.id, operations)
+            } catch let error as ReadOnlyMetadataDatabase.Failure where error.isTransient {
+                return (session.id, nil)
+            } catch {
+                return (session.id, [])
             }
-            return (session.id, operations ?? [])
         }, uniquingKeysWith: { first, _ in first })
     }
 

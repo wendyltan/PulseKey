@@ -509,7 +509,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         let updatedAntigravity = antigravityPlan.shouldRead
             ? antigravityMetadataReader.readActiveSessions(includeTitles: includeDetails)
             : nil
-        let updatedCodexDesktop = codexDesktopPlan.shouldRead
+        let updatedCodexDesktop: [CodexDesktopThread]? = codexDesktopPlan.shouldRead
             ? codexDesktopMetadataReader.readActiveThreads(now: now, includeOperations: includeDetails)
             : nil
         let (threads, antigravityMetadata, codexDesktopThreads) = lock.withLock {

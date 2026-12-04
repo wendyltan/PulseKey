@@ -12,6 +12,7 @@ final class CodexDesktopMetadataTests: XCTestCase {
             try fixture.add("exec", originator: "codex_exec", rollout: [start()])
             try fixture.add("archived", archived: 1, rollout: [start()])
             try fixture.add("subagent", source: #"{"subagent":"review"}"#, rollout: [start()])
+            try fixture.add("padded-subagent", source: #"  {"subagent":"review"}"#, rollout: [start()])
             try fixture.add("old-row", age: 1801, rollout: [start()])
             try fixture.add("orphan", rollout: [start()], modifiedAge: 601)
             try fixture.add("missing", rollout: nil)
@@ -21,7 +22,7 @@ final class CodexDesktopMetadataTests: XCTestCase {
             try fixture.add("no-start", rollout: [end("task_complete")])
 
             let before = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path).sorted()
-            let threads = fixture.reader.readActiveThreads(now: fixture.now, includeOperations: true)
+            let threads = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now, includeOperations: true))
             XCTAssertEqual(threads.map(\.id), ["desktop", "work"])
             XCTAssertEqual(threads.first?.model, "gpt-6.2-sol")
             XCTAssertEqual(threads.first?.effort, "high")
@@ -40,12 +41,51 @@ final class CodexDesktopMetadataTests: XCTestCase {
             for index in 0..<8 {
                 try fixture.add("missing-\(index)", rollout: nil)
             }
-            XCTAssertEqual(fixture.reader.readActiveThreads(now: fixture.now).map(\.id), ["start-in-tail"])
+            XCTAssertEqual(fixture.reader.readActiveThreads(now: fixture.now)?.map(\.id), ["start-in-tail"])
 
             try fixture.sql("ALTER TABLE threads DROP COLUMN reasoning_effort;")
             XCTAssertEqual(fixture.reader.readActiveThreads(now: fixture.now), [])
             let missing = CodexDesktopMetadataReader(databaseURL: fixture.directory.appendingPathComponent("absent.db"))
             XCTAssertEqual(missing.readActiveThreads(now: fixture.now), [])
+        }
+    }
+
+    func testExclusiveWALLockRetainsCachedDesktopThreadsUntilNextSuccessfulRead() throws {
+        try withFixture { fixture in
+            try fixture.add("running", rollout: [start()])
+            var poll = MetadataPoll<[CodexDesktopThread]>(fallback: [])
+            let tick = DispatchTime(uptimeNanoseconds: 1)
+            func refresh(_ now: DispatchTime) -> [CodexDesktopThread] {
+                poll.update(isEligible: true, now: now) { fixture.reader.readActiveThreads(now: fixture.now) }
+            }
+            let initial = refresh(tick)
+            XCTAssertEqual(initial.map(\.id), ["running"])
+
+            try fixture.sql("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+            XCTAssertNil(fixture.reader.readActiveThreads(now: fixture.now))
+            XCTAssertEqual(refresh(tick + .seconds(1)), initial)
+
+            // WAL releases the exclusive lock after the writer next accesses the database.
+            try fixture.sql("DELETE FROM threads; COMMIT; PRAGMA locking_mode=NORMAL; SELECT count(*) FROM threads;")
+            XCTAssertEqual(refresh(tick + .seconds(2)), [])
+        }
+    }
+
+    func testToolScanStopsAtTheStartOfTheActiveTurn() throws {
+        try withFixture { fixture in
+            try fixture.add("turns", rollout: [
+                start(turn: "completed"),
+                response("function_call", ["call_id": "old-completed", "name": "read_file"]),
+                end("task_complete", turn: "completed"),
+                start(turn: "aborted"),
+                response("function_call", ["call_id": "old-aborted", "name": "read_file"]),
+                end("turn_aborted", turn: "aborted"),
+                start(),
+                response("function_call", ["call_id": "current", "name": "read_file"])
+            ])
+
+            let threads = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now, includeOperations: true))
+            XCTAssertEqual(threads.first?.operations.map(\.id), ["current"])
         }
     }
 
@@ -55,7 +95,7 @@ final class CodexDesktopMetadataTests: XCTestCase {
                 start(),
                 response("custom_tool_call", ["call_id": "mcp", "name": "mcp_browser", "input": #"{"Action":"inspect"}"#]),
                 response("web_search_call", ["id": "search", "action": ["queries": ["sqlite", "Swift"]]]),
-                response("local_shell_call", ["id": "shell", "action": ["command": ["bash", "-lc", "echo hi"]]]),
+                response("local_shell_call", ["id": "shell", "status": "failed", "action": ["command": ["bash", "-lc", "echo hi"]]]),
                 response("function_call_output", ["call_id": "in-flight", "output": "older reused ID"]),
                 response("function_call", ["call_id": "in-flight", "name": "read_file",
                                            "arguments": #"{"Path":"/tmp/main.swift"}"#]),
@@ -65,9 +105,9 @@ final class CodexDesktopMetadataTests: XCTestCase {
                 response("function_call_output", ["call_id": "shell", "output": "ok"])
             ]
             try fixture.add("tools", rollout: rollout)
-            let hidden = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now).first)
+            let hidden = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now)?.first)
             XCTAssertEqual(hidden.operations, [])
-            let visible = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now, includeOperations: true).first)
+            let visible = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now, includeOperations: true)?.first)
             XCTAssertEqual(visible.operations, [
                 LiveConsoleOperation(id: "cmd", type: "command_execution", status: .completed,
                                      summary: "curl -H 'Authorization: •••"),
@@ -77,14 +117,16 @@ final class CodexDesktopMetadataTests: XCTestCase {
 
             let longQuery = String(repeating: "a", count: 140)
             try fixture.add("other-tools", age: 1, rollout: [
-                start(), response("web_search_call", ["id": "web", "action": ["query": longQuery]]),
-                response("mcp_tool_call", ["call_id": "mcp", "name": "mcp_browser", "arguments": ["Action": "inspect"]]),
-                response("function_call_output", ["call_id": "mcp", "output": "ok"])
+                start(),
+                response("web_search_call", ["id": "web", "status": "completed", "action": ["query": longQuery]]),
+                response("mcp_tool_call", ["call_id": "mcp", "status": "failed", "name": "mcp_browser",
+                                           "arguments": ["Action": "inspect"]]),
+                response("local_shell_call", ["id": "local", "status": "completed", "action": ["command": ["pwd"]]])
             ])
-            let other = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now, includeOperations: true).last)
-            XCTAssertEqual(other.operations.map(\.type), ["mcp_tool_call", "web_search"])
-            XCTAssertEqual(other.operations.map(\.status), [.completed, .running])
-            XCTAssertEqual(other.operations.map(\.summary), ["mcp_browser · inspect", String(longQuery.prefix(120))])
+            let other = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now, includeOperations: true)?.last)
+            XCTAssertEqual(other.operations.map(\.type), ["command_execution", "mcp_tool_call", "web_search"])
+            XCTAssertEqual(other.operations.map(\.status), [.completed, .failed, .completed])
+            XCTAssertEqual(other.operations.map(\.summary), ["pwd", "mcp_browser · inspect", String(longQuery.prefix(120))])
         }
     }
 
@@ -98,7 +140,7 @@ final class CodexDesktopMetadataTests: XCTestCase {
                                isSystemFrozen: false, exclusionPolicy: ExclusionPolicy(),
                                now: fixture.now.addingTimeInterval(second), codexDesktopThreads: threads) { _ in [] }.statuses[0]
             }
-            let threads = fixture.reader.readActiveThreads(now: fixture.now)
+            let threads = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now))
             let first = evaluate(0, cpu: 0, threads: threads)
             let steady = evaluate(20, cpu: 0, threads: threads)
             for status in [first, steady] {
@@ -113,7 +155,7 @@ final class CodexDesktopMetadataTests: XCTestCase {
 
             try fixture.add("first", rollout: [start(), end("task_complete")])
             try fixture.add("second", rollout: [start(), end("turn_aborted")])
-            let stopped = fixture.reader.readActiveThreads(now: fixture.now)
+            let stopped = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now))
             XCTAssertEqual(stopped, [])
             XCTAssertEqual(evaluate(21, cpu: 0, threads: stopped).state, .idle)
             _ = evaluate(21, cpu: 18, threads: threads)
@@ -126,10 +168,25 @@ final class CodexDesktopMetadataTests: XCTestCase {
         }
     }
 
+    func testPulseMessageFallsBackToProviderWhenModelSanitizesToEmpty() throws {
+        try withFixture { fixture in
+            for model in ["", " \t ", "模型"] {
+                try fixture.add("running", model: model, rollout: [start()])
+                let threads = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now))
+                let radar = ProcessRadar()
+                let statuses = radar.evaluate(enrolledAgents: [Self.agent], samples: [Self.process()],
+                                              isSystemFrozen: false, exclusionPolicy: ExclusionPolicy(),
+                                              now: fixture.now, codexDesktopThreads: threads) { _ in [] }.statuses
+                let pulse = radar.buildPulseMessage(statuses: statuses, isSystemFrozen: false, hasActiveGate: false)
+                XCTAssertEqual(pulse.msg, "RUN: CDX-H codex")
+            }
+        }
+    }
+
     func testThreeProvidersShareLaneLimitAndFocusPriority() throws {
         try withFixture { fixture in
             for index in 0..<4 { try fixture.add("desktop-\(index)", age: index, rollout: [start()]) }
-            let desktopThreads = fixture.reader.readActiveThreads(now: fixture.now)
+            let desktopThreads = try XCTUnwrap(fixture.reader.readActiveThreads(now: fixture.now))
             XCTAssertEqual(desktopThreads.count, 3)
             let t3 = EnrolledAgent(displayName: "T3 Code", processName: "T3 Code")
             let agy = EnrolledAgent(displayName: "Antigravity", processName: "Antigravity")

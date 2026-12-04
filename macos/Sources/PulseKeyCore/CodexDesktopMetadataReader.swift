@@ -18,34 +18,41 @@ public struct CodexDesktopMetadataReader: Sendable {
         self.databaseURL = databaseURL
     }
 
-    func readActiveThreads(now: Date = Date(), includeOperations: Bool = false) -> [CodexDesktopThread] {
+    /// A transient SQLite lock leaves the prior active-thread snapshot in place.
+    func readActiveThreads(now: Date = Date(), includeOperations: Bool = false) -> [CodexDesktopThread]? {
         let sql = """
             SELECT id, rollout_path, substr(model, 1, 128), substr(reasoning_effort, 1, 32), substr(title, 1, 512)
             FROM main.threads
             WHERE originator IN ('codex_work_desktop', 'Codex Desktop')
-                AND archived = 0 AND source NOT LIKE '{%' AND updated_at >= ?
+                AND archived = 0 AND ltrim(source) NOT LIKE '{%' AND updated_at >= ?
             ORDER BY updated_at DESC, id LIMIT 10
             """
-        let candidates = try? ReadOnlyMetadataDatabase.read(databaseURL, avoidSidecars: true) { db in
-            try ReadOnlyMetadataDatabase.select(db, sql, bind: {
-                try ReadOnlyMetadataDatabase.check(sqlite3_bind_int64($0, 1, Int64(now.timeIntervalSince1970 - 1800)))
-            }) { statement -> (id: String, path: String, model: String?, effort: String?, title: String?)? in
-                let text = ReadOnlyMetadataDatabase.text
-                guard let id = text(statement, 0), !id.isEmpty,
-                      let path = text(statement, 1), path.hasPrefix("/"), !path.contains("\0") else { return nil }
-                return (id, path, text(statement, 2), text(statement, 3)?.lowercased(), cleanLiveConsoleLine(text(statement, 4)))
+        do {
+            let candidates = try ReadOnlyMetadataDatabase.read(databaseURL, avoidSidecars: true) { db in
+                try ReadOnlyMetadataDatabase.select(db, sql, bind: {
+                    try ReadOnlyMetadataDatabase.check(sqlite3_bind_int64($0, 1, Int64(now.timeIntervalSince1970 - 1800)))
+                }) { statement -> (id: String, path: String, model: String?, effort: String?, title: String?)? in
+                    let text = ReadOnlyMetadataDatabase.text
+                    guard let id = text(statement, 0), !id.isEmpty,
+                          let path = text(statement, 1), path.hasPrefix("/"), !path.contains("\0") else { return nil }
+                    return (id, path, text(statement, 2), text(statement, 3)?.lowercased(), cleanLiveConsoleLine(text(statement, 4)))
+                }
             }
-        }
 
-        var threads: [CodexDesktopThread] = []
-        for row in candidates ?? [] {
-            let url = URL(fileURLWithPath: row.path)
-            guard let tail = Self.readTail(url, now: now, includeOperations: includeOperations) else { continue }
-            threads.append(CodexDesktopThread(id: row.id, model: row.model, effort: row.effort, title: row.title,
-                                              startedAt: tail.startedAt, operations: tail.operations))
-            if threads.count == PulseKeyProtocol.maxLanes { break }
+            var threads: [CodexDesktopThread] = []
+            for row in candidates {
+                let url = URL(fileURLWithPath: row.path)
+                guard let tail = Self.readTail(url, now: now, includeOperations: includeOperations) else { continue }
+                threads.append(CodexDesktopThread(id: row.id, model: row.model, effort: row.effort, title: row.title,
+                                                  startedAt: tail.startedAt, operations: tail.operations))
+                if threads.count == PulseKeyProtocol.maxLanes { break }
+            }
+            return threads
+        } catch let error as ReadOnlyMetadataDatabase.Failure where error.isTransient {
+            return nil
+        } catch {
+            return []
         }
-        return threads
     }
 
     private static func readTail(
@@ -79,7 +86,7 @@ public struct CodexDesktopMetadataReader: Sendable {
             guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let payload = event["payload"] as? [String: Any], let type = payload["type"] as? String else { continue }
 
-            if !foundStart, event["type"] as? String == "event_msg" {
+            if event["type"] as? String == "event_msg" {
                 let turnID = payload["turn_id"] as? String
                 let start = (payload["started_at"] as? Double).flatMap { $0.isFinite ? $0 : nil }
                 switch type {
@@ -109,14 +116,16 @@ public struct CodexDesktopMetadataReader: Sendable {
                     let name = payload["name"] as? String ?? payload["tool_name"] as? String ?? payload["tool"] as? String ?? type
                     let arguments = liveConsoleArguments(payload["arguments"])
                         ?? liveConsoleArguments(payload["input"]) ?? liveConsoleArguments(payload["action"]) ?? payload
+                    let reported = LiveConsoleOperation.Status(sqliteValue: payload["status"] as? String)
+                    let status = [.completed, .failed].contains(reported) ? reported : .running
                     operations.append(liveToolOperation(
                         id: id, name: name, arguments: arguments,
-                        status: outputs.contains(id) ? .completed : .running, type: type
+                        status: outputs.contains(id) ? .completed : status, type: type
                     ))
                 default: break
                 }
             }
-            if foundStart && (!includeOperations || operations.count == 3) { break }
+            if foundStart { break }
         }
         return foundStart ? (startedAt, operations) : nil
     }

@@ -126,11 +126,15 @@ struct LiveConsolePoll {
     }
 
     mutating func commit(
-        t3: [T3ThreadDetail]?, antigravity: [String: [LiveConsoleOperation]],
+        t3: [T3ThreadDetail]?, antigravity: [String: [LiveConsoleOperation]?],
         threads: [T3ActiveThread], sessions: [AntigravitySession]
     ) -> LiveConsoleDetails {
         if let t3 { details.t3 = t3 }
-        details.antigravity = antigravity
+        var operations: [String: [LiveConsoleOperation]] = [:]
+        for (id, updated) in antigravity {
+            operations[id] = updated ?? details.antigravity[id]
+        }
+        details.antigravity = operations
         prune(threads: threads, sessions: sessions)
         return details
     }

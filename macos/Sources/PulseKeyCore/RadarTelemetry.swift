@@ -134,11 +134,13 @@ struct LaneCandidate {
         }
         let prefix = "\(label): "
         if let provider {
-            var model = model ?? provider
-            for suffix in ["-hydrogen", "-sol"] where model.lowercased().hasSuffix(suffix) {
-                model.removeLast(suffix.count)
+            var modelLabel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            for suffix in ["-hydrogen", "-sol"] where modelLabel.lowercased().hasSuffix(suffix) {
+                modelLabel.removeLast(suffix.count)
             }
-            return "\(prefix)\(tag) \(model)"
+            let cleaned = ProtocolSanitizer.truncateASCII(modelLabel, maxChars: modelLabel.unicodeScalars.count)
+                .trimmingCharacters(in: .whitespaces)
+            return "\(prefix)\(tag) \(cleaned.isEmpty ? provider : cleaned)"
         }
         if session != nil {
             return "\(prefix)AGY \(status.antigravitySessions.count)"
