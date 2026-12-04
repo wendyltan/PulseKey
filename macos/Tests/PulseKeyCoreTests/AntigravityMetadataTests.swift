@@ -225,7 +225,17 @@ final class AntigravityMetadataTests: XCTestCase {
                 """)
             let preferences = PreferencesStore(fileURL: url.deletingLastPathComponent().appendingPathComponent("prefs.json"))
             preferences.save(PulseKeyPreferences(enrolledAgents: [Self.agent]))
-            let reader = AntigravityMetadataReader(databaseURL: url)
+            let directory = url.deletingLastPathComponent()
+            let runURL = directory.appendingPathComponent("run.db")
+            var steps: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(runURL.path, &steps), SQLITE_OK)
+            defer { sqlite3_close(steps) }
+            let payload = toolPayload(id: "call_read", name: "read_file", arguments: #"{"Path":"/src/main.swift"}"#)
+            try sql(steps, """
+                CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB);
+                INSERT INTO steps VALUES (1, 132, 3, X'\(payload)');
+                """)
+            let reader = AntigravityMetadataReader(databaseURL: url, conversationsDirectoryURL: directory)
             let coordinator = PulseKeyCoordinator(preferencesStore: preferences, processSampler: Sampler(),
                                                   antigravityMetadataReader: reader)
             XCTAssertTrue(coordinator.setLiveConsoleVisible(true, on: .floatingWindow))
@@ -233,6 +243,7 @@ final class AntigravityMetadataTests: XCTestCase {
             let card = try XCTUnwrap(coordinator.snapshot().liveConsoleCards.first)
             XCTAssertEqual(card.tag, "AGY")
             XCTAssertEqual(card.title, "云端任务")
+            XCTAssertEqual(card.operations.map(\.summary), ["read_file · main.swift"])
             XCTAssertEqual(coordinator.snapshot().latestPulse.msg, "RUN: AGY 1")
 
             XCTAssertFalse(coordinator.setLiveConsoleVisible(false, on: .floatingWindow))
@@ -241,6 +252,173 @@ final class AntigravityMetadataTests: XCTestCase {
             XCTAssertEqual(coordinator.snapshot().latestPulse.state, .running)
             XCTAssertEqual(coordinator.snapshot().latestPulse.bpm, 118)
         }
+    }
+
+    func testReadOnlyWALDoesNotRecreateSharedMemoryIfItDisappearsDuringOpen() throws {
+        let fixture = "PRAGMA journal_mode=WAL; CREATE TABLE steps(id INTEGER); INSERT INTO steps VALUES (1);"
+        try withDatabase(fixture, keepWriterOpen: false, persistWAL: true) { url, _ in
+            let shm = URL(fileURLWithPath: url.path + "-shm")
+            let renamed = shm.appendingPathExtension("saved")
+            var queried = false
+            _ = try? ReadOnlyMetadataDatabase.read(url, avoidSidecars: true) { database in
+                try FileManager.default.moveItem(at: shm, to: renamed)
+                queried = true
+                defer { XCTAssertFalse(FileManager.default.fileExists(atPath: shm.path)) }
+                return try ReadOnlyMetadataDatabase.select(database, "SELECT id FROM steps") {
+                    sqlite3_column_int($0, 0)
+                }
+            }
+            XCTAssertTrue(queried)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: shm.path))
+        }
+    }
+
+    func testLiveToolCardsReadAtMostThreeSessionsAndThreeStepsWithoutSidecars() throws {
+        let command = toolPayload(id: "call_command", name: "run_command",
+                                  arguments: #"{"CommandLine":"curl -H 'Bearer fixture-secret'"}"#)
+        let read = toolPayload(id: "call_read", name: "read_file", arguments: #"{"Path":"/src/App.swift"}"#)
+        let search = toolPayload(id: "call_search", name: "search_web", arguments: #"{"queries":["swift","sqlite"]}"#)
+        let mcp = toolPayload(id: "call_mcp", name: "mcp_browser", arguments: #"{"intention":"inspect\npage"}"#)
+        let waiting = toolPayload(id: "call_wait", name: "update_focus", arguments: #"{"focus":"next item"}"#)
+        let unknown = toolPayload(id: "call_unknown", name: "unknown_tool", arguments: "{}")
+        let overflow = String(repeating: "ff", count: 10)
+        let schema = "CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB);"
+        try withDatabase("""
+            PRAGMA journal_mode=WAL;
+            \(schema)
+            INSERT INTO steps VALUES (7, 999, 2, X'\(mcp)'), (6, 132, 2, X'\(command)'),
+                (5, 132, 3, X'\(read)'), (4, 132, 6, X'\(search)'), (3, 132, 2, X'\(mcp)');
+            """, keepWriterOpen: false) { url, _ in
+            let directory = url.deletingLastPathComponent()
+            let first = directory.appendingPathComponent("first.db")
+            try FileManager.default.moveItem(at: url, to: first)
+            let original = try Data(contentsOf: first)
+
+            let second = directory.appendingPathComponent("second.db")
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(second.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            try sql(db, """
+                PRAGMA journal_mode=WAL;
+                \(schema)
+                INSERT INTO steps VALUES (5, 132, 7, X'\(mcp)'), (4, 132, 4, X'\(waiting)'),
+                    (3, 132, 99, X'\(unknown)'), (2, 132, 2, X'\(read)');
+                """)
+            let sessions = ["first", "second", "missing", "fourth"].map {
+                AntigravitySession(id: $0, state: .running, title: $0)
+            }
+            let reader = AntigravityMetadataReader(databaseURL: url, conversationsDirectoryURL: directory)
+            var poll = LiveConsolePoll()
+            var reads = 0
+            let tick = DispatchTime(uptimeNanoseconds: 1)
+            func refresh(_ now: DispatchTime) -> [String: [LiveConsoleOperation]] {
+                let plan = poll.prepareRead(threads: [], sessions: sessions, now: now)
+                guard plan.shouldRead else { return plan.cached.antigravity }
+                let operations = reader.readLiveOperations(for: sessions) {
+                    reads += 1
+                    return poll.isVisible
+                }
+                return poll.commit(t3: nil, antigravity: operations, threads: [], sessions: sessions).antigravity
+            }
+            XCTAssertEqual(refresh(tick), [:])
+            XCTAssertEqual(reads, 0)
+            XCTAssertEqual(reader.readLiveOperations(for: sessions) { false }, [:])
+            poll.setVisible(true, on: .popover)
+            let operations = refresh(tick)
+            XCTAssertEqual(reads, 3)
+            XCTAssertEqual(Set(operations.keys), ["first", "second", "missing"])
+            XCTAssertEqual(operations["missing"], [])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("missing.db").path))
+
+            let radar = ProcessRadar()
+            let statuses = radar.evaluate(enrolledAgents: [Self.agent], samples: Self.samples(),
+                                          isSystemFrozen: false, exclusionPolicy: ExclusionPolicy(), now: Date(),
+                                          antigravityMetadata: .available(sessions)) { _ in [] }.statuses
+            let cards = radar.liveConsoleCards(statuses: statuses, threads: [], details: [],
+                                               antigravityOperations: operations)
+            XCTAssertEqual(cards.map(\.id), ["agy:first", "agy:second", "agy:missing", "agy:fourth"])
+            XCTAssertEqual(cards[0].operations, [
+                LiveConsoleOperation(id: "call_command", type: "command_execution", status: .running, summary: "curl -H '•••"),
+                LiveConsoleOperation(id: "call_read", type: "file_change", status: .completed, summary: "read_file · App.swift"),
+                LiveConsoleOperation(id: "call_search", type: "web_search", status: .failed, summary: "swift sqlite")
+            ])
+            XCTAssertEqual(cards[1].operations, [
+                LiveConsoleOperation(id: "call_mcp", type: "mcp_tool_call", status: .failed, summary: "mcp_browser · inspect page"),
+                LiveConsoleOperation(id: "call_wait", type: "tool_call", status: .waiting, summary: "update_focus · next item"),
+                LiveConsoleOperation(id: "call_unknown", type: "tool_call", status: .unknown, summary: "unknown_tool")
+            ])
+            XCTAssertEqual(cards[2].operations, [])
+            XCTAssertEqual(cards[3].operations, [])
+            XCTAssertEqual(try Data(contentsOf: first), original)
+            for suffix in ["-wal", "-shm", "-journal"] {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: first.path + suffix))
+            }
+
+            try sql(db, """
+                INSERT INTO steps VALUES (8, 132, 2, X'12\(overflow)'), (7, 132, 2, X'1209ff');
+                """)
+            poll.setVisible(true, on: .floatingWindow)
+            poll.setVisible(false, on: .popover)
+            XCTAssertEqual(refresh(tick + .milliseconds(999)), operations)
+            XCTAssertEqual(reads, 3)
+            XCTAssertEqual(refresh(tick + .seconds(1))["second"]?.map(\.id), ["call_mcp"])
+            XCTAssertEqual(reads, 6)
+            poll.setVisible(false, on: .floatingWindow)
+            XCTAssertEqual(refresh(tick + .seconds(2)), [:])
+            XCTAssertEqual(reads, 6)
+        }
+    }
+
+    func testExclusiveWALLockRetainsOnlyActiveSessionsWithUnreadOperations() throws {
+        let tool = toolPayload(id: "call_read", name: "read_file", arguments: #"{"path":"App.swift"}"#)
+        try withDatabase("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB);
+            INSERT INTO steps VALUES (1, 132, 2, X'\(tool)');
+            """) { url, db in
+            let reader = AntigravityMetadataReader(databaseURL: url,
+                                                  conversationsDirectoryURL: url.deletingLastPathComponent())
+            let running = AntigravitySession(id: "conversations", state: .running, title: nil)
+            let ended = AntigravitySession(id: "ended", state: .running, title: nil)
+            let empty = AntigravitySession(id: "empty", state: .running, title: nil)
+            let firstRead = reader.readLiveOperations(for: [running]) { true }
+            let operations = try XCTUnwrap(firstRead[running.id] ?? nil)
+            XCTAssertEqual(operations.map(\.id), ["call_read"])
+
+            var poll = LiveConsolePoll()
+            poll.setVisible(true, on: .popover)
+            _ = poll.commit(t3: nil, antigravity: [running.id: operations, ended.id: operations, empty.id: operations],
+                            threads: [], sessions: [running, ended, empty])
+
+            try sql(db, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+            let sessions = [running, empty]
+            let locked = reader.readLiveOperations(for: sessions) { true }
+            XCTAssertTrue(locked.keys.contains(running.id))
+            XCTAssertNil(locked[running.id] ?? nil)
+            XCTAssertEqual(poll.commit(t3: nil, antigravity: locked, threads: [], sessions: sessions).antigravity,
+                           [running.id: operations, empty.id: []])
+
+            // WAL releases the exclusive lock after the writer next accesses the database.
+            try sql(db, "DELETE FROM steps; COMMIT; PRAGMA locking_mode=NORMAL; SELECT count(*) FROM steps;")
+            let cleared = reader.readLiveOperations(for: sessions) { true }
+            XCTAssertEqual(poll.commit(t3: nil, antigravity: cleared, threads: [], sessions: sessions).antigravity,
+                           [running.id: [], empty.id: []])
+        }
+    }
+
+    private func toolPayload(id: String, name: String, arguments: String) -> String {
+        func field(_ tag: UInt8, _ value: [UInt8]) -> [UInt8] {
+            var length = value.count
+            var encoded = [tag]
+            while length >= 128 {
+                encoded.append(UInt8(length & 127) | 128)
+                length >>= 7
+            }
+            return encoded + [UInt8(length)] + value
+        }
+        let fields = field(0x0a, Array(id.utf8)) + field(0x12, Array(name.utf8)) + field(0x1a, Array(arguments.utf8))
+        let payload = field(0x22, field(0x12, fields)) + [0x08, 0x96, 0x01, 0x2d, 0, 0, 0, 0]
+        return payload.map { String(format: "%02x", $0) }.joined()
     }
 
     private static let agent = EnrolledAgent(displayName: "Antigravity (Beta)", processName: "Antigravity",
@@ -265,7 +443,8 @@ final class AntigravityMetadataTests: XCTestCase {
         """
 
     private func withDatabase(
-        _ schema: String, keepWriterOpen: Bool = true, _ test: (URL, OpaquePointer?) throws -> Void
+        _ schema: String, keepWriterOpen: Bool = true, persistWAL: Bool = false,
+        _ test: (URL, OpaquePointer?) throws -> Void
     ) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -277,8 +456,8 @@ final class AntigravityMetadataTests: XCTestCase {
         XCTAssertEqual(result, SQLITE_OK)
         try sql(db, schema)
         if !keepWriterOpen {
-            var persistWAL: Int32 = 0
-            XCTAssertEqual(sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &persistWAL), SQLITE_OK)
+            var persist: Int32 = persistWAL ? 1 : 0
+            XCTAssertEqual(sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &persist), SQLITE_OK)
             XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
             db = nil
         }

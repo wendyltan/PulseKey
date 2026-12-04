@@ -86,6 +86,12 @@ public struct EnrolledAgent: Identifiable, Codable, Hashable, Sendable {
             Self.cleanTelemetryName(processName).caseInsensitiveCompare("Antigravity") == .orderedSame
     }
 
+    var isCodexDesktop: Bool {
+        guard !isT3Code else { return false }
+        if bundleIdentifier?.lowercased() == "com.openai.codex" { return true }
+        return ["chatgpt", "codex"].contains(Self.cleanTelemetryName(processName).lowercased())
+    }
+
     public func matches(_ sample: ProcessSample) -> Bool {
         if hasBundleIdentifier {
             return sample.isGUIApp && sample.bundleIdentifier == bundleIdentifier
@@ -108,6 +114,7 @@ public struct AgentLiveStatus: Identifiable, Equatable, Sendable {
     var activeWorkers: [ProcessSample] = []
     var runStartedAt: Date?
     var antigravitySessions: [AntigravitySession] = []
+    var codexDesktopThreads: [CodexDesktopThread] = []
 
     public var primaryPID: Int32? { matchingPIDs.first }
 

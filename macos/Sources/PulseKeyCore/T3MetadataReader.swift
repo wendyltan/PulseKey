@@ -224,15 +224,6 @@ public struct T3MetadataReader: Sendable {
             ?? (try? Date.ISO8601FormatStyle().parse(text))
     }
 
-    private static func commandSummary(_ raw: String?) -> String? {
-        guard let firstLine = raw?.prefix(while: { !$0.isNewline }) else { return nil }
-        let redacted = String(firstLine).replacingOccurrences(
-            of: #"(?i)(?:bearer\s+|(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key)[\w-]*)\s*(?:=|\s)\s*)\S.*"#,
-            with: "•••", options: .regularExpression
-        )
-        return cleanLiveConsoleLine(redacted)
-    }
-
     private static func effort(in json: String?) -> String? {
         guard let json, let options = try? JSONSerialization.jsonObject(with: Data(json.utf8)) else { return nil }
         let keys = ["reasoningEffort", "thought_level", "effort"]
