@@ -12,7 +12,7 @@
   <a href="#5-分钟快速上手"><img src="docs/assets/badge-macos.svg" alt="macOS 14+ · Swift 6" height="24" /></a>
   <a href="#esp32-s3-硬件狗能做什么"><img src="docs/assets/badge-esp32.svg" alt="ESP32-S3 ST7789 320x172 60FPS" height="24" /></a>
   <a href="docs/protocol.md"><img src="docs/assets/badge-protocol.svg" alt="USB-CDC NDJSON v1" height="24" /></a>
-  <a href="#第一步编译并安装-macos-应用"><img src="docs/assets/badge-tests.svg" alt="Tests 75/75 Passing" height="24" /></a>
+  <a href="#第一步编译并安装-macos-应用"><img src="docs/assets/badge-tests.svg" alt="Tests 79/79 Passing" height="24" /></a>
 </p>
 
 *零代理 · 零 MITM · 零 API 篡改 · 纯操作系统级遥测与物理硬件联锁*
@@ -23,7 +23,7 @@
 
 ## 仪器概览
 
-**PulseKey（`UNIT PK-01`）** 将原生 macOS 菜单栏示波控制台与拇指大小的 **Waveshare ESP32-S3-LCD-1.47（USB-A）** 硬件狗合二为一。整体视觉致敬中世纪模拟仪器与 TVA 胶木工业控制台，将后台运行的 AI 编程 Agent（`T3 Code`、`Antigravity`、`ChatGPT / Codex Desktop` 或任意你主动入列的 CLI / 应用）转化为桌面上看得见、听得着、按得到的实时脉搏与物理安全闸门。
+**PulseKey（`UNIT PK-01`）** 将原生 macOS 菜单栏示波控制台与拇指大小的 **Waveshare ESP32-S3-LCD-1.47（USB-A）** 硬件狗合二为一。整体视觉致敬中世纪模拟仪器与 TVA 胶木工业控制台，将后台运行的 AI 编程 Agent（`T3 Code`、`Antigravity`、`ChatGPT / Codex Desktop`、独立 `Codex CLI` 或任意你主动入列的 CLI / 应用）转化为桌面上看得见、听得着、按得到的实时脉搏与物理安全闸门。
 
 <div align="center">
   <img src="docs/assets/mac-console-showcase.png" alt="PulseKey macOS 控制台 — LIVE 与 DEVICE 面板" width="920" />
@@ -69,7 +69,7 @@ flowchart LR
     C <-->|"/dev/cu.usbmodem*\n10–20 Hz pulse / gate / cfg / btn / hello"| CDC
 ```
 
-* **遥测下行（Mac → ESP32）**：`ProcessRadar` 聚合每个已入列 Agent 及其子进程树（`ppid → pid`）的 CPU 占用，并结合 `T3 Code`、`Antigravity`、`ChatGPT（Codex Desktop）` 的只读本地 SQLite / JSONL 元数据（云端推理等待期稳态保持 `RUNNING`、`LIVE` 面板实时展示工具调用流，缺失时平滑回退 CPU 采样），按统一单调时钟（`ecg_ms`）以 10–20 Hz 通过原生 USB-CDC 推送最多 3 条并发心电轨。
+* **遥测下行（Mac → ESP32）**：`ProcessRadar` 聚合每个已入列 Agent 及其子进程树（`ppid → pid`）的 CPU 占用，并结合 `T3 Code`、`Antigravity`、`ChatGPT（Codex Desktop）` 与独立 `Codex CLI`（`codex exec`）的只读本地 SQLite / JSONL 元数据（云端推理等待期稳态保持 `RUNNING`、`LIVE` 面板实时展示工具调用流，缺失时平滑回退 CPU 采样），按统一单调时钟（`ecg_ms`）以 10–20 Hz 通过原生 USB-CDC 推送最多 3 条并发心电轨。
 * **物理控制上行（ESP32 → Mac）**：短按 `BOOT` 上报 `btn`（`focus`）一键把最需要处理的 Agent 窗口拉到前台；处于高危闸门时按住 `BOOT` 上报 `gate_resp`（`approve`）放行 `pulsekey-gate`。
 * **硬件在位联锁**：拔出 USB 硬件狗触发串口 EOF，立即仅向已入列且非受保护进程组发送 `SIGSTOP`；重新插回并经 `hello` 校验绑定 MAC 一致后自动发送 `SIGCONT` 无缝恢复。
 
@@ -98,7 +98,7 @@ flowchart LR
 环境要求：**macOS 14 (Sonoma)+** 与 **Xcode / Swift 6.0+**。
 
 ```bash
-# 1. 运行全量 Swift 单元与集成测试（75/75）
+# 1. 运行全量 Swift 单元与集成测试（79/79）
 swift test --package-path macos
 
 # 2. 编译 Release 产物（PulseKeyApp + pulsekey-gate）
@@ -126,7 +126,7 @@ idf.py -C firmware -p /dev/cu.usbmodem* flash
 
 ### 第三步：首次启动三步配置
 
-1. **在 `AGENTS` 页主动入列要监控的 Agent**：PulseKey 严格遵守 **默认 Opt-In（首次启动名单为空 `[]`）**。点击 **`+`** 勾选运行中的 AI 工具（`T3 Code`、`Antigravity`、`ChatGPT / Codex Desktop` 等），未入列的进程绝对不会被监控或冻结。
+1. **在 `AGENTS` 页主动入列要监控的 Agent**：PulseKey 严格遵守 **默认 Opt-In（首次启动名单为空 `[]`）**。点击 **`+`** 勾选运行中的 AI 工具（`T3 Code`、`Antigravity`、`ChatGPT / Codex Desktop`、`Codex CLI` 等），未入列的进程绝对不会被监控或冻结。
 2. **在 `DEVICE` 页核验串口与自检**：确认 `/dev/cu.usbmodem*` 顶栏指示灯亮起翡翠绿 **`ONLINE`**；可旋转 72 pt 滚花旋钮调屏亮、上下推拉 `RGB LED` / `BEEP` 机械开关，并点击 **`TEST DUAL`** 或 **`TEST GATE`** 一键测试双轨心电与红屏签核。
 3. **用 `pulsekey-gate` 包装高危终端命令**：
 
@@ -197,7 +197,7 @@ PulseKey/
 │   ├── Sources/PulseKeyCore/      # 进程雷达、ECG 数学模型、只读元数据读取器、NDJSON 协议、软冻结/闸门引擎、心跳音频
 │   ├── Sources/PulseKeyApp/       # TVA SwiftUI + AppKit 控制台、72 pt 旋钮、机械推拉开关
 │   ├── Sources/PulseKeyGateCLI/   # `pulsekey-gate` 高危命令物理签核 CLI 包装器
-│   └── Tests/PulseKeyCoreTests/   # 75 项核心单元与集成测试
+│   └── Tests/PulseKeyCoreTests/   # 79 项核心单元与集成测试
 ├── firmware/
 │   ├── main/                      # ESP-IDF C11 固件（ST7789 DMA、心电合成、RMT RGB、USB-CDC）
 │   └── tests/                     # 宿主机 C11 逻辑与协议向量测试套件

@@ -12,7 +12,7 @@
   <a href="#5-minute-quick-start"><img src="docs/assets/badge-macos.svg" alt="macOS 14+ · Swift 6" height="24" /></a>
   <a href="#what-the-esp32-s3-dongle-does"><img src="docs/assets/badge-esp32.svg" alt="ESP32-S3 ST7789 320x172 60FPS" height="24" /></a>
   <a href="docs/protocol.md"><img src="docs/assets/badge-protocol.svg" alt="USB-CDC NDJSON v1" height="24" /></a>
-  <a href="#step-1--build--launch-on-macos"><img src="docs/assets/badge-tests.svg" alt="Tests 75/75 Passing" height="24" /></a>
+  <a href="#step-1--build--launch-on-macos"><img src="docs/assets/badge-tests.svg" alt="Tests 79/79 Passing" height="24" /></a>
 </p>
 
 *No proxies. No MITM. No API tampering. Pure OS-level telemetry and physical hardware interlock.*
@@ -23,7 +23,7 @@
 
 ## Instrument Overview
 
-**PulseKey (`UNIT PK-01`)** pairs a native macOS menu-bar oscilloscope console with a thumb-sized **Waveshare ESP32-S3-LCD-1.47 (USB-A)** hardware dongle. Inspired by mid-century analog test benches and TVA Bakelite instrumentation, it turns background AI agent sessions (`T3 Code`, `Antigravity`, `ChatGPT / Codex Desktop`, or any enrolled CLI/app) into tangible visual, audible, and physical feedback right on your desk.
+**PulseKey (`UNIT PK-01`)** pairs a native macOS menu-bar oscilloscope console with a thumb-sized **Waveshare ESP32-S3-LCD-1.47 (USB-A)** hardware dongle. Inspired by mid-century analog test benches and TVA Bakelite instrumentation, it turns background AI agent sessions (`T3 Code`, `Antigravity`, `ChatGPT / Codex Desktop`, standalone `Codex CLI`, or any enrolled CLI/app) into tangible visual, audible, and physical feedback right on your desk.
 
 <div align="center">
   <img src="docs/assets/mac-console-showcase.png" alt="PulseKey macOS Console — LIVE and DEVICE decks" width="920" />
@@ -69,7 +69,7 @@ flowchart LR
     C <-->|"/dev/cu.usbmodem*\n10–20 Hz pulse / gate / cfg / btn / hello"| CDC
 ```
 
-* **Telemetry Upstream (Host → Device)**: `ProcessRadar` aggregates descendant process-tree CPU (`ppid → pid`) for explicitly enrolled agents and combines read-only local SQLite/JSONL metadata for `T3 Code`, `Antigravity`, and `ChatGPT (Codex Desktop)` (steady `RUNNING` heartbeats during cloud inference and live tool-call streams in `LIVE`, with seamless CPU fallback), streaming `pulse` NDJSON frames with synchronized `ecg_ms` clock and up to 3 parallel lanes over native USB-CDC.
+* **Telemetry Upstream (Host → Device)**: `ProcessRadar` aggregates descendant process-tree CPU (`ppid → pid`) for explicitly enrolled agents and combines read-only local SQLite/JSONL metadata for `T3 Code`, `Antigravity`, `ChatGPT (Codex Desktop)`, and standalone `Codex CLI` (`codex exec`) (steady `RUNNING` heartbeats during cloud inference and live tool-call streams in `LIVE`, with seamless CPU fallback), streaming `pulse` NDJSON frames with synchronized `ecg_ms` clock and up to 3 parallel lanes over native USB-CDC.
 * **Physical Control Downstream (Device → Host)**: Short-pressing `BOOT` emits `btn` (`focus`) to raise the highest-priority agent window; long-pressing during an active `gate` emits `gate_resp` (`approve`) to unblock `pulsekey-gate`.
 * **Hardware Presence Interlock**: Unplugging the USB dongle triggers immediate EOF on the CDC descriptor, sending `SIGSTOP` only to enrolled non-protected process groups; re-plugging verifies the bound hardware MAC via `hello` before issuing `SIGCONT`.
 
@@ -98,7 +98,7 @@ Even when your Mac menu-bar popover is closed, the physical dongle on your desk 
 Requires **macOS 14 (Sonoma)+** and **Xcode / Swift 6.0+**.
 
 ```bash
-# 1. Run all 75 Swift unit & integration tests
+# 1. Run all 79 Swift unit & integration tests
 swift test --package-path macos
 
 # 2. Compile Release binaries (PulseKeyApp + pulsekey-gate)
@@ -126,7 +126,7 @@ idf.py -C firmware -p /dev/cu.usbmodem* flash
 
 ### Step 3 · First-Launch Setup (3 Clicks)
 
-1. **Enroll Your Agents (`AGENTS` tab)**: PulseKey is **opt-in by default** (empty list on first launch). Click **`+`** to pick running AI tools (`T3 Code`, `Antigravity`, `ChatGPT / Codex Desktop`, etc.)—nothing is monitored or frozen unless enrolled.
+1. **Enroll Your Agents (`AGENTS` tab)**: PulseKey is **opt-in by default** (empty list on first launch). Click **`+`** to pick running AI tools (`T3 Code`, `Antigravity`, `ChatGPT / Codex Desktop`, `Codex CLI`, etc.)—nothing is monitored or frozen unless enrolled.
 2. **Verify Hardware & Self-Test (`DEVICE` tab)**: Confirm `/dev/cu.usbmodem*` shows **`ONLINE`** (emerald pilot lamp). Dial brightness with the 72 pt rotary knob, flip the mechanical `RGB LED` / `BEEP` switches, and click **`TEST DUAL`** or **`TEST GATE`** to verify live multi-lane ECG and crimson gate alerts.
 3. **Wrap High-Risk Commands (`pulsekey-gate`)**: Prefix sensitive agent or shell commands with the bundled CLI:
 
@@ -197,7 +197,7 @@ PulseKey/
 │   ├── Sources/PulseKeyCore/      # Radar, ECG math, read-only metadata readers, NDJSON protocol, freeze/gate, audio
 │   ├── Sources/PulseKeyApp/       # TVA SwiftUI + AppKit console, rotary knob, mechanical switches
 │   ├── Sources/PulseKeyGateCLI/   # `pulsekey-gate` hardware-in-the-loop CLI wrapper
-│   └── Tests/PulseKeyCoreTests/   # 75 unit & integration tests
+│   └── Tests/PulseKeyCoreTests/   # 79 unit & integration tests
 ├── firmware/
 │   ├── main/                      # ESP-IDF C11 firmware (ST7789 DMA, ECG synth, RMT RGB, CDC)
 │   └── tests/                     # Host C11 logic & protocol vector test suite
