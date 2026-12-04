@@ -35,30 +35,38 @@ struct LaneCandidate {
     let status: AgentLiveStatus
     let thread: T3ActiveThread?
     let session: AntigravitySession?
+    let desktopThread: CodexDesktopThread?
     let bpmOffset: Int
 
-    init(status: AgentLiveStatus, thread: T3ActiveThread? = nil, session: AntigravitySession? = nil, bpmOffset: Int = 0) {
+    init(
+        status: AgentLiveStatus, thread: T3ActiveThread? = nil, session: AntigravitySession? = nil,
+        desktopThread: CodexDesktopThread? = nil, bpmOffset: Int = 0
+    ) {
         self.status = status
         self.thread = thread
         self.session = session
+        self.desktopThread = desktopThread
         self.bpmOffset = bpmOffset
     }
 
     var state: AgentState { session?.state ?? (thread == nil ? status.state : .running) }
     var cpu: Double { status.totalCPUPercent }
 
+    private var model: String? { thread?.model ?? desktopThread?.model }
+    private var provider: String? { thread?.provider ?? (desktopThread == nil ? nil : "codex") }
+
     private var family: (tag: String, color: String) {
         if thread == nil && status.agent.isAntigravity { return ("AGY", "#A855F7") }
         let process = EnrolledAgent.cleanTelemetryName(status.agent.processName)
-        let identity = [thread?.model, thread?.provider, thread == nil ? process : nil]
+        let identity = [model, provider, provider == nil ? process : nil]
             .compactMap { $0?.lowercased() }.joined(separator: " ")
         if identity.contains("hydrogen") { return ("HYD", "#00E5FF") }
         if identity.contains("claude") || identity.contains("anthropic") { return ("CLD", "#FB923C") }
         if identity == "sol" || identity.contains("-sol") { return ("SOL", "#10B981") }
-        if identity.contains("codex") { return ("CDX", "#10B981") }
+        if desktopThread != nil || identity.contains("codex") { return ("CDX", "#10B981") }
         if identity.contains("antigravity") { return ("AGY", "#A855F7") }
         if status.agent.isT3Code, thread == nil { return ("T3", "#A855F7") }
-        let ascii = ProtocolSanitizer.truncateASCII(thread?.provider.uppercased() ?? process.uppercased(), maxChars: 8)
+        let ascii = ProtocolSanitizer.truncateASCII(provider?.uppercased() ?? process.uppercased(), maxChars: 8)
             .trimmingCharacters(in: .whitespaces)
         return (ascii.isEmpty ? "AGENT" : ascii, "#A855F7")
     }
@@ -87,7 +95,7 @@ struct LaneCandidate {
     }
 
     var tag: String {
-        let effort = thread?.effort.flatMap { value -> String? in
+        let effort = (thread?.effort ?? desktopThread?.effort).flatMap { value -> String? in
             switch value {
             case "low", "minimal": return "L"
             case "medium": return "M"
@@ -125,8 +133,8 @@ struct LaneCandidate {
         case .frozen: label = "FRZ"
         }
         let prefix = "\(label): "
-        if let thread {
-            var model = thread.model ?? thread.provider
+        if let provider {
+            var model = model ?? provider
             for suffix in ["-hydrogen", "-sol"] where model.lowercased().hasSuffix(suffix) {
                 model.removeLast(suffix.count)
             }

@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import SQLite3
 
@@ -15,117 +14,147 @@ enum AntigravityMetadata: Equatable, Sendable {
 
 public struct AntigravityMetadataReader: Sendable {
     private let databaseURL: URL
+    private let conversationsDirectoryURL: URL
 
-    public init(databaseURL: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".gemini/antigravity/conversation_summaries.db")) {
+    public init(
+        databaseURL: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/conversation_summaries.db"),
+        conversationsDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+    ) {
         self.databaseURL = databaseURL
+        self.conversationsDirectoryURL = conversationsDirectoryURL
     }
 
     /// An empty snapshot means idle. A transient lock leaves the prior snapshot in place.
     func readActiveSessions(includeTitles: Bool = false) -> AntigravityMetadata? {
-        var result = query(databaseURL.path, uri: false, includeTitles: includeTitles)
-        if case .sqliteError(SQLITE_CANTOPEN) = result, let before = checkpointStamp() {
-            // macOS SQLite may require WAL sidecars for an ordinary read-only open.
-            // Read a checkpoint only if the file and absence of sidecars survive the whole read.
-            result = query(databaseURL.absoluteString + "?immutable=1", uri: true, includeTitles: includeTitles)
-            guard before == checkpointStamp() else { return nil }
-        }
-        switch result {
-        case .sessions(let sessions): return .available(sessions)
-        case .sqliteError(let code):
-            let primaryCode = code & 0xff
-            return primaryCode == SQLITE_BUSY || primaryCode == SQLITE_LOCKED ? nil : .unavailable
-        }
-    }
-
-    private enum QueryResult {
-        case sessions([AntigravitySession])
-        case sqliteError(Int32)
-    }
-
-    private func query(_ filename: String, uri: Bool, includeTitles: Bool) -> QueryResult {
-        var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | (uri ? SQLITE_OPEN_URI : 0)
-        let opened = sqlite3_open_v2(filename, &db, flags, nil)
-        defer { sqlite3_close(db) }
-        guard opened == SQLITE_OK else { return .sqliteError(opened) }
-        sqlite3_busy_timeout(db, 5)
-
-        let table = "conversation_summaries"
-        func columnStatus(_ name: String) -> Int32 {
-            sqlite3_table_column_metadata(db, "main", table, name, nil, nil, nil, nil, nil)
-        }
-        for column in ["conversation_id", "status", "not_fully_idle", "killed", "last_modified_time", "nesting_depth"] {
-            let code = columnStatus(column)
-            guard code == SQLITE_OK else { return .sqliteError(code) }
-        }
-        let title = includeTitles && columnStatus("title") == SQLITE_OK ? "substr(title, 1, 512)" : "NULL"
-        let sql = """
-            SELECT conversation_id, status, \(title)
-            FROM main.conversation_summaries
-            WHERE killed = 0 AND nesting_depth = 0
-                AND (status != 'CASCADE_RUN_STATUS_IDLE' OR not_fully_idle != 0)
-            ORDER BY last_modified_time DESC, conversation_id
-            """
-        var statement: OpaquePointer?
-        let prepared = sqlite3_prepare_v2(db, sql, -1, &statement, nil)
-        defer { sqlite3_finalize(statement) }
-        guard prepared == SQLITE_OK else { return .sqliteError(prepared) }
-
-        func text(_ column: Int32) -> String? {
-            sqlite3_column_text(statement, column).map { String(cString: $0) }
-        }
-        var sessions: [AntigravitySession] = []
-        while true {
-            switch sqlite3_step(statement) {
-            case SQLITE_ROW:
-                guard let id = text(0), !id.isEmpty else { continue }
-                let status = text(1)?.uppercased() ?? ""
-                let state: AgentState
-                if ["WAIT", "PENDING", "CONFIRM", "INPUT"].contains(where: { status.contains($0) }) {
-                    state = .waiting
-                } else if status.contains("ERROR") || status.contains("FAIL") {
-                    state = .error
-                } else {
-                    state = .running
+        do {
+            let sessions = try ReadOnlyMetadataDatabase.read(databaseURL) { db in
+                let table = "conversation_summaries"
+                func columnStatus(_ name: String) -> Int32 {
+                    sqlite3_table_column_metadata(db, "main", table, name, nil, nil, nil, nil, nil)
                 }
-                sessions.append(AntigravitySession(id: id, state: state, title: cleanLiveConsoleLine(text(2))))
-            case SQLITE_DONE:
-                return .sessions(sessions)
-            case let code:
-                return .sqliteError(code)
+                for column in ["conversation_id", "status", "not_fully_idle", "killed", "last_modified_time", "nesting_depth"] {
+                    try ReadOnlyMetadataDatabase.check(columnStatus(column))
+                }
+                let title = includeTitles && columnStatus("title") == SQLITE_OK ? "substr(title, 1, 512)" : "NULL"
+                let sql = """
+                    SELECT conversation_id, status, \(title)
+                    FROM main.conversation_summaries
+                    WHERE killed = 0 AND nesting_depth = 0
+                        AND (status != 'CASCADE_RUN_STATUS_IDLE' OR not_fully_idle != 0)
+                    ORDER BY last_modified_time DESC, conversation_id
+                    """
+                return try ReadOnlyMetadataDatabase.select(db, sql) { statement -> AntigravitySession? in
+                    guard let id = ReadOnlyMetadataDatabase.text(statement, 0), !id.isEmpty else { return nil }
+                    let status = ReadOnlyMetadataDatabase.text(statement, 1)?.uppercased() ?? ""
+                    let state: AgentState
+                    if ["WAIT", "PENDING", "CONFIRM", "INPUT"].contains(where: { status.contains($0) }) {
+                        state = .waiting
+                    } else if status.contains("ERROR") || status.contains("FAIL") {
+                        state = .error
+                    } else {
+                        state = .running
+                    }
+                    return AntigravitySession(id: id, state: state,
+                                              title: cleanLiveConsoleLine(ReadOnlyMetadataDatabase.text(statement, 2)))
+                }
+            }
+            return .available(sessions)
+        } catch let error as ReadOnlyMetadataDatabase.Failure where error.isTransient {
+            return nil
+        } catch {
+            return .unavailable
+        }
+    }
+
+    func readLiveOperations(
+        for sessions: [AntigravitySession], isVisible: () -> Bool
+    ) -> [String: [LiveConsoleOperation]] {
+        Dictionary(sessions.prefix(PulseKeyProtocol.maxLanes).compactMap { session -> (String, [LiveConsoleOperation])? in
+            guard isVisible(), !session.id.isEmpty, session.id.utf8.allSatisfy({
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+            }) else { return nil }
+            let url = conversationsDirectoryURL.appendingPathComponent(session.id + ".db")
+            let sql = """
+                SELECT status, CASE WHEN length(step_payload) <= 262144 THEN step_payload END
+                FROM main.steps WHERE step_type = 132 ORDER BY idx DESC LIMIT 3
+                """
+            let operations = try? ReadOnlyMetadataDatabase.read(url, avoidSidecars: true) { db in
+                try ReadOnlyMetadataDatabase.select(db, sql) { statement -> LiveConsoleOperation? in
+                    guard let blob = sqlite3_column_blob(statement, 1) else { return nil }
+                    let bytes = UnsafeRawBufferPointer(start: blob, count: Int(sqlite3_column_bytes(statement, 1)))
+                    return Self.operation(from: bytes[...], status: sqlite3_column_int(statement, 0))
+                }
+            }
+            return (session.id, operations ?? [])
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private static func operation(from bytes: Slice<UnsafeRawBufferPointer>, status: Int32) -> LiveConsoleOperation? {
+        let fields = protobufStrings(bytes, depth: 0, budget: 512) ?? []
+        for index in fields.indices.dropLast(2) where fields[index].hasPrefix("call_") {
+            let name = fields[index + 1]
+            guard !name.isEmpty, name.utf8.allSatisfy({
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 || $0 == 45
+            }), let arguments = liveConsoleArguments(fields[index + 2]) else { continue }
+            let state: LiveConsoleOperation.Status
+            switch status {
+            case 2: state = .running
+            case 3: state = .completed
+            case 6, 7: state = .failed
+            case 1, 4, 5: state = .waiting
+            default: state = .unknown
+            }
+            return liveToolOperation(id: fields[index], name: name, arguments: arguments, status: state)
+        }
+        return nil
+    }
+
+    private static func protobufStrings(
+        _ bytes: Slice<UnsafeRawBufferPointer>, depth: Int, budget: Int
+    ) -> [String]? {
+        var cursor = bytes.startIndex
+        func varint() -> UInt64? {
+            var value: UInt64 = 0
+            for shift in stride(from: 0, through: 63, by: 7) {
+                guard cursor < bytes.endIndex else { return nil }
+                let byte = bytes[cursor]
+                cursor += 1
+                guard shift < 63 || byte <= 1 else { return nil }
+                value |= UInt64(byte & 0x7f) << shift
+                if byte < 0x80 { return value }
+            }
+            return nil
+        }
+
+        var strings: [String] = []
+        while cursor < bytes.endIndex {
+            guard let tag = varint(), (1...0x1fff_ffff).contains(tag >> 3) else { return nil }
+            switch tag & 7 {
+            case 0:
+                guard varint() != nil else { return nil }
+            case 1, 5:
+                let width = tag & 7 == 1 ? 8 : 4
+                guard width <= bytes.endIndex - cursor else { return nil }
+                cursor += width
+            case 2:
+                guard let length = varint(), length <= UInt64(bytes.endIndex - cursor) else { return nil }
+                let field = bytes[cursor..<(cursor + Int(length))]
+                cursor += Int(length)
+                if depth < 8, let nested = protobufStrings(field, depth: depth + 1, budget: budget - strings.count),
+                   !nested.isEmpty {
+                    strings.append(contentsOf: nested)
+                } else if let text = String(bytes: field, encoding: .utf8), !text.isEmpty,
+                          text.unicodeScalars.allSatisfy({
+                              $0.properties.generalCategory != .control || [9, 10, 13].contains($0.value)
+                          }) {
+                    strings.append(text)
+                }
+                guard strings.count < budget else { return nil }
+            default: return nil
             }
         }
-    }
-
-    private struct CheckpointStamp: Equatable {
-        let device: dev_t
-        let inode: ino_t
-        let size: off_t
-        let modified: Int
-        let modifiedNanos: Int
-        let changed: Int
-        let changedNanos: Int
-
-        init(_ info: stat) {
-            device = info.st_dev
-            inode = info.st_ino
-            size = info.st_size
-            modified = info.st_mtimespec.tv_sec
-            modifiedNanos = info.st_mtimespec.tv_nsec
-            changed = info.st_ctimespec.tv_sec
-            changedNanos = info.st_ctimespec.tv_nsec
-        }
-    }
-
-    private func checkpointStamp() -> CheckpointStamp? {
-        let path = databaseURL.path
-        var info = stat()
-        guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
-        let stamp = CheckpointStamp(info)
-        for suffix in ["-wal", "-shm", "-journal"] {
-            guard lstat(path + suffix, &info) == -1, errno == ENOENT else { return nil }
-        }
-        return stamp
+        return strings
     }
 }

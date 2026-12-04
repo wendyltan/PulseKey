@@ -10,6 +10,56 @@ func cleanLiveConsoleLine(_ raw: String?) -> String? {
     return line.isEmpty ? nil : String(line.prefix(120))
 }
 
+func commandSummary(_ raw: String?) -> String? {
+    guard let firstLine = raw?.prefix(while: { !$0.isNewline }) else { return nil }
+    let redacted = String(firstLine).replacingOccurrences(
+        of: #"(?i)(?:bearer\s+|(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key)[\w-]*)\s*(?:=|\s)\s*)\S.*"#,
+        with: "•••", options: .regularExpression
+    )
+    return cleanLiveConsoleLine(redacted)
+}
+
+func liveConsoleArguments(_ value: Any?) -> [String: Any]? {
+    if let arguments = value as? [String: Any] { return arguments }
+    guard let json = value as? String else { return nil }
+    return (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+}
+
+func liveToolOperation(
+    id: String, name: String, arguments: [String: Any], status: LiveConsoleOperation.Status,
+    type sourceType: String = "tool_call"
+) -> LiveConsoleOperation {
+    func argument(_ keys: String...) -> String? {
+        for key in keys {
+            if let value = arguments[key] as? String, !value.isEmpty { return value }
+            if let values = arguments[key] as? [String], !values.isEmpty { return values.joined(separator: " ") }
+        }
+        return nil
+    }
+
+    let type: String
+    let summary: String?
+    switch (name, sourceType) {
+    case ("run_command", _), ("exec_command", _), ("shell_command", _), (_, "local_shell_call"):
+        type = "command_execution"
+        summary = commandSummary(argument("CommandLine", "cmd", "command")) ?? name
+    case ("read_file", _), ("edit_file", _), ("write_file", _), ("apply_patch", _):
+        type = "file_change"
+        let path = argument("Path", "path", "file_path").map { ($0 as NSString).lastPathComponent }
+        summary = path.map { "\(name) · \($0)" } ?? name
+    case ("search_web", _), ("search_marketplace", _), (_, "web_search_call"):
+        type = "web_search"
+        summary = argument("query", "queries") ?? name
+    default:
+        type = sourceType == "mcp_tool_call" || name.hasPrefix("mcp_") ? "mcp_tool_call" : "tool_call"
+        // Only display known fields. A raw argument object can contain credentials or private tool output.
+        let raw = argument("focus", "intention", "cwd", "Path", "path", "Action", "Message", "Prompt")
+        let detail = commandSummary(raw?.split(whereSeparator: \.isNewline).joined(separator: " "))
+        summary = detail.map { "\(name) · \($0)" } ?? name
+    }
+    return LiveConsoleOperation(id: id, type: type, status: status, summary: cleanLiveConsoleLine(summary) ?? type)
+}
+
 public struct LiveConsoleOperation: Identifiable, Equatable, Sendable {
     public enum Status: Sendable, Equatable {
         case running, completed, failed, waiting, unknown
@@ -45,10 +95,15 @@ public enum LiveConsoleSurface: Hashable, Sendable {
     case popover, floatingWindow
 }
 
+struct LiveConsoleDetails {
+    var t3: [T3ThreadDetail] = []
+    var antigravity: [String: [LiveConsoleOperation]] = [:]
+}
+
 struct LiveConsolePoll {
     private var visibleSurfaces: Set<LiveConsoleSurface> = []
     private var nextRead = DispatchTime(uptimeNanoseconds: 0)
-    private var details: [T3ThreadDetail] = []
+    private var details = LiveConsoleDetails()
 
     var isVisible: Bool { !visibleSurfaces.isEmpty }
 
@@ -57,50 +112,45 @@ struct LiveConsolePoll {
             visibleSurfaces.insert(surface)
         } else {
             visibleSurfaces.remove(surface)
-            if !isVisible { details.removeAll() }
+            if !isVisible { details = LiveConsoleDetails() }
         }
     }
 
     mutating func prepareRead(
-        threads: [T3ActiveThread], now: DispatchTime
-    ) -> (shouldRead: Bool, cached: [T3ThreadDetail]) {
-        guard isVisible, !threads.isEmpty else {
-            details.removeAll()
-            return (false, [])
-        }
-        if now >= nextRead {
-            nextRead = now + .seconds(1)
-            return (true, details)
-        }
-        let active = Set(threads.map(\.runKey))
-        details.removeAll { !active.contains($0.key) }
-        return (false, details)
+        threads: [T3ActiveThread], sessions: [AntigravitySession], now: DispatchTime
+    ) -> (shouldRead: Bool, cached: LiveConsoleDetails) {
+        prune(threads: threads, sessions: sessions)
+        guard isVisible, !threads.isEmpty || !sessions.isEmpty, now >= nextRead else { return (false, details) }
+        nextRead = now + .seconds(1)
+        return (true, details)
     }
 
-    mutating func commit(_ updated: [T3ThreadDetail]?, threads: [T3ActiveThread]) -> [T3ThreadDetail] {
-        guard isVisible, !threads.isEmpty else {
-            details.removeAll()
-            return []
-        }
-        if let updated { details = updated }
-        let active = Set(threads.map(\.runKey))
-        details.removeAll { !active.contains($0.key) }
+    mutating func commit(
+        t3: [T3ThreadDetail]?, antigravity: [String: [LiveConsoleOperation]],
+        threads: [T3ActiveThread], sessions: [AntigravitySession]
+    ) -> LiveConsoleDetails {
+        if let t3 { details.t3 = t3 }
+        details.antigravity = antigravity
+        prune(threads: threads, sessions: sessions)
         return details
     }
 
-    mutating func update(
-        threads: [T3ActiveThread], now: DispatchTime,
-        read: ([T3ActiveThread]) -> [T3ThreadDetail]?
-    ) -> [T3ThreadDetail] {
-        let plan = prepareRead(threads: threads, now: now)
-        guard plan.shouldRead else { return plan.cached }
-        return commit(read(threads), threads: threads)
+    private mutating func prune(threads: [T3ActiveThread], sessions: [AntigravitySession]) {
+        guard isVisible else {
+            details = LiveConsoleDetails()
+            return
+        }
+        let keys = Set(threads.map(\.runKey))
+        details.t3.removeAll { !keys.contains($0.key) }
+        let ids = Set(sessions.map(\.id))
+        details.antigravity = details.antigravity.filter { ids.contains($0.key) }
     }
 }
 
 extension ProcessRadar {
     func liveConsoleCards(
-        statuses: [AgentLiveStatus], threads: [T3ActiveThread], details: [T3ThreadDetail]
+        statuses: [AgentLiveStatus], threads: [T3ActiveThread], details: [T3ThreadDetail],
+        antigravityOperations: [String: [LiveConsoleOperation]] = [:]
     ) -> [LiveConsoleCard] {
         let detailsByRun = Dictionary(details.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         return statuses.flatMap { status -> [LiveConsoleCard] in
@@ -122,7 +172,16 @@ extension ProcessRadar {
                     return LiveConsoleCard(id: "agy:\(session.id)", agentID: status.id,
                                            tag: lane.tag, color: lane.preferredColor,
                                            title: session.title ?? status.agent.telemetryName,
-                                           startedAt: nil, operations: [])
+                                           startedAt: nil, operations: antigravityOperations[session.id] ?? [])
+                }
+            }
+            if !status.codexDesktopThreads.isEmpty {
+                return status.codexDesktopThreads.map { thread in
+                    let lane = LaneCandidate(status: status, desktopThread: thread)
+                    return LiveConsoleCard(id: "codex-desktop:\(thread.id)", agentID: status.id,
+                                           tag: lane.tag, color: lane.preferredColor,
+                                           title: thread.title ?? status.agent.telemetryName,
+                                           startedAt: thread.startedAt, operations: thread.operations)
                 }
             }
             guard status.state == .running || status.state == .waiting else { return [] }

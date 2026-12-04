@@ -63,34 +63,37 @@ final class LiveConsoleTests: XCTestCase {
             var poll = LiveConsolePoll()
             var reads = 0
             let start = DispatchTime(uptimeNanoseconds: 1)
-            func read(_ threads: [T3ActiveThread]) -> [T3ThreadDetail]? {
+            func update(threads: [T3ActiveThread], now: DispatchTime) -> [T3ThreadDetail] {
+                let plan = poll.prepareRead(threads: threads, sessions: [], now: now)
+                guard plan.shouldRead else { return plan.cached.t3 }
                 reads += 1
-                return reader.readLiveDetails(for: threads)
+                return poll.commit(t3: reader.readLiveDetails(for: threads), antigravity: [:],
+                                   threads: threads, sessions: []).t3
             }
-            XCTAssertEqual(poll.update(threads: threads, now: start, read: read), [])
+            XCTAssertEqual(update(threads: threads, now: start), [])
             XCTAssertEqual(reads, 0)
             poll.setVisible(true, on: .popover)
-            XCTAssertEqual(poll.update(threads: threads, now: start, read: read), firstDetails)
+            XCTAssertEqual(update(threads: threads, now: start), firstDetails)
             poll.setVisible(true, on: .floatingWindow)
             poll.setVisible(false, on: .popover)
             XCTAssertTrue(poll.isVisible)
             try sql(db, "BEGIN EXCLUSIVE")
             XCTAssertNil(reader.readLiveDetails(for: threads))
-            XCTAssertEqual(poll.update(threads: threads, now: start + .seconds(1), read: read), firstDetails)
+            XCTAssertEqual(update(threads: threads, now: start + .seconds(1)), firstDetails)
             try sql(db, "COMMIT")
             poll.setVisible(false, on: .floatingWindow)
             XCTAssertFalse(poll.isVisible)
-            XCTAssertEqual(poll.update(threads: threads, now: start + .milliseconds(1_100), read: read), [])
+            XCTAssertEqual(update(threads: threads, now: start + .milliseconds(1_100)), [])
             XCTAssertEqual(reads, 2)
             poll.setVisible(true, on: .popover)
-            XCTAssertEqual(poll.update(threads: threads, now: start + .milliseconds(1_200), read: read), [])
+            XCTAssertEqual(update(threads: threads, now: start + .milliseconds(1_200)), [])
             XCTAssertEqual(reads, 2)
-            XCTAssertEqual(poll.update(threads: threads, now: start + .seconds(2), read: read), firstDetails)
+            XCTAssertEqual(update(threads: threads, now: start + .seconds(2)), firstDetails)
             XCTAssertEqual(reads, 3)
             let replacement = T3ActiveThread(provider: "codex", model: nil, effort: nil,
                                               runKey: T3RunKey(threadID: "a", ordinal: 2))
-            XCTAssertEqual(poll.update(threads: [replacement],
-                                       now: start + .milliseconds(2_100), read: read), [])
+            XCTAssertEqual(update(threads: [replacement],
+                                       now: start + .milliseconds(2_100)), [])
             XCTAssertEqual(reads, 3)
         }
     }

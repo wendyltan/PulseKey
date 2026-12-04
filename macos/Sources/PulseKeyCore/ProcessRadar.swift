@@ -187,11 +187,11 @@ public final class ProcessRadar: @unchecked Sendable {
         samples: [ProcessSample],
         isSystemFrozen: Bool,
         exclusionPolicy: ExclusionPolicy
-    ) -> (t3: Bool, antigravity: Bool) {
-        guard !isSystemFrozen else { return (false, false) }
+    ) -> (t3: Bool, antigravity: Bool, codexDesktop: Bool) {
+        guard !isSystemFrozen else { return (false, false, false) }
         let enabled = enrolledAgents.filter(\.isEnabled)
-        let metadataAgents = enabled.filter { $0.isT3Code || $0.isAntigravity }
-        guard !metadataAgents.isEmpty else { return (false, false) }
+        let metadataAgents = enabled.filter { $0.isT3Code || $0.isAntigravity || $0.isCodexDesktop }
+        guard !metadataAgents.isEmpty else { return (false, false, false) }
         let childrenByPPID = Dictionary(grouping: samples, by: \.ppid)
         let hostPIDs = enrolledHostPIDs(enabled, samples: samples, childrenByPPID: childrenByPPID)
         let eligible = metadataAgents.filter { agent in
@@ -200,7 +200,8 @@ public final class ProcessRadar: @unchecked Sendable {
                     agent.matches($0) && !exclusionPolicy.isProtected($0) && !$0.isStopped
             }
         }
-        return (eligible.contains(where: \.isT3Code), eligible.contains(where: \.isAntigravity))
+        return (eligible.contains(where: \.isT3Code), eligible.contains(where: \.isAntigravity),
+                eligible.contains(where: \.isCodexDesktop))
     }
 
     func evaluate(
@@ -211,6 +212,7 @@ public final class ProcessRadar: @unchecked Sendable {
         now: Date,
         includeConsole: Bool = false,
         antigravityMetadata: AntigravityMetadata = .unavailable,
+        codexDesktopThreads: [CodexDesktopThread] = [],
         readT3Threads: (Bool) -> [T3ActiveThread]
     ) -> (statuses: [AgentLiveStatus], threads: [T3ActiveThread]) {
         lock.lock()
@@ -237,10 +239,15 @@ public final class ProcessRadar: @unchecked Sendable {
             !isSystemFrozen && $0.agent.isAntigravity && $0.roots.contains { !$0.isStopped }
         }?.agent.id
 
+        let codexDesktopOwner = matches.first {
+            !isSystemFrozen && $0.agent.isCodexDesktop && $0.roots.contains { !$0.isStopped }
+        }?.agent.id
+
         let statuses = matches.map { agent, roots in
             let pids = roots.map(\.pid)
             let pgids = Array(Set(roots.map(\.pgid))).sorted()
             let allStopped = !roots.isEmpty && roots.allSatisfy(\.isStopped)
+            let desktopThreads = agent.id == codexDesktopOwner ? codexDesktopThreads : []
             var totalCPU = 0.0
             var activeProcess: String?
             var workers: [ProcessSample] = []
@@ -248,8 +255,8 @@ public final class ProcessRadar: @unchecked Sendable {
             var sessions: [AntigravitySession] = []
             var lastActivity = now
 
-            let state: AgentState
-            let detail: String
+            var state: AgentState
+            var detail: String
 
             if isSystemFrozen || allStopped {
                 cpuActivity[agent.id] = nil
@@ -305,7 +312,7 @@ public final class ProcessRadar: @unchecked Sendable {
                 if state == .running || state == .waiting {
                     let busiest = activityProcesses.max(by: { $0.cpuPercent < $1.cpuPercent })
                     activeProcess = busiest.map { agent.telemetryProcessName($0.name) }
-                    if includeConsole {
+                    if includeConsole && desktopThreads.isEmpty {
                         let active = activityProcesses.filter { $0.cpuPercent > 0 }
                         let children = active.filter { !pids.contains($0.pid) }
                         workers = Array((children.isEmpty ? active : children).sorted {
@@ -315,6 +322,16 @@ public final class ProcessRadar: @unchecked Sendable {
                 }
             }
 
+            // Keep the CPU debounce warm so ending a Desktop thread returns directly to the sampled state.
+            if !desktopThreads.isEmpty {
+                state = .running
+                detail = "RUNNING THREADS: \(desktopThreads.count)"
+                totalCPU = 0
+                activeProcess = nil
+                runStartedAt = desktopThreads.first?.startedAt
+                lastActivity = now
+            }
+
             var status = AgentLiveStatus(
                 agent: agent, matchingPIDs: pids, matchingPGIDs: pgids, totalCPUPercent: totalCPU,
                 state: state, statusDetail: detail, lastActivityAt: lastActivity, activeProcessName: activeProcess
@@ -322,6 +339,7 @@ public final class ProcessRadar: @unchecked Sendable {
             status.activeWorkers = workers
             status.runStartedAt = runStartedAt
             status.antigravitySessions = sessions
+            status.codexDesktopThreads = desktopThreads
             return status
         }
         return (statuses, threads)
@@ -415,6 +433,10 @@ public final class ProcessRadar: @unchecked Sendable {
                 }
             } else if !status.antigravitySessions.isEmpty {
                 candidates += status.antigravitySessions.map { LaneCandidate(status: status, session: $0) }
+            } else if !status.codexDesktopThreads.isEmpty {
+                for (index, thread) in status.codexDesktopThreads.prefix(PulseKeyProtocol.maxLanes).enumerated() {
+                    candidates.append(LaneCandidate(status: status, desktopThread: thread, bpmOffset: index * 7))
+                }
             } else if status.primaryPID != nil && (status.state == .running || status.state == .waiting) {
                 candidates.append(LaneCandidate(status: status))
             }

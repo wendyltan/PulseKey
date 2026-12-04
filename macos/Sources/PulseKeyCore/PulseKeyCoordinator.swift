@@ -113,6 +113,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var t3MetadataPoll = T3MetadataPoll()
     private let antigravityMetadataReader: AntigravityMetadataReader
     private var antigravityMetadataPoll = MetadataPoll<AntigravityMetadata>(fallback: .unavailable)
+    private let codexDesktopMetadataReader: CodexDesktopMetadataReader
+    private var codexDesktopMetadataPoll = MetadataPoll<[CodexDesktopThread]>(fallback: [])
     private var liveConsolePoll = LiveConsolePoll()
 
     private var preferences: PulseKeyPreferences
@@ -162,7 +164,8 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         socketPath: String = GateSocketDefaults.defaultSocketPath,
         handshakePingDelay: TimeInterval = 1.2,
         t3MetadataReader: T3MetadataReader = T3MetadataReader(),
-        antigravityMetadataReader: AntigravityMetadataReader = AntigravityMetadataReader()
+        antigravityMetadataReader: AntigravityMetadataReader = AntigravityMetadataReader(),
+        codexDesktopMetadataReader: CodexDesktopMetadataReader = CodexDesktopMetadataReader()
     ) {
         self.preferencesStore = preferencesStore
         self.portDiscovery = portDiscovery
@@ -174,6 +177,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         self.handshakePingDelay = handshakePingDelay
         self.t3MetadataReader = t3MetadataReader
         self.antigravityMetadataReader = antigravityMetadataReader
+        self.codexDesktopMetadataReader = codexDesktopMetadataReader
 
         self.radar = ProcessRadar()
         self.freezeController = FreezeController(signalSender: signalSender)
@@ -495,18 +499,22 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             exclusionPolicy: policy
         )
 
-        let (threadPlan, antigravityPlan, includeTitles) = lock.withLock {
+        let (threadPlan, antigravityPlan, codexDesktopPlan, includeDetails) = lock.withLock {
             (t3MetadataPoll.prepareRead(isEligible: eligibility.t3, now: sampleTime),
              antigravityMetadataPoll.prepareRead(isEligible: eligibility.antigravity, now: sampleTime),
+             codexDesktopMetadataPoll.prepareRead(isEligible: eligibility.codexDesktop, now: sampleTime),
              liveConsolePoll.isVisible)
         }
         let updatedThreads = threadPlan.shouldRead ? t3MetadataReader.readRunningThreads() : nil
         let updatedAntigravity = antigravityPlan.shouldRead
-            ? antigravityMetadataReader.readActiveSessions(includeTitles: includeTitles)
+            ? antigravityMetadataReader.readActiveSessions(includeTitles: includeDetails)
             : nil
-        let (threads, antigravityMetadata) = lock.withLock {
-            guard threadPlan.shouldRead || antigravityPlan.shouldRead else {
-                return (threadPlan.cached, antigravityPlan.cached)
+        let updatedCodexDesktop = codexDesktopPlan.shouldRead
+            ? codexDesktopMetadataReader.readActiveThreads(now: now, includeOperations: includeDetails)
+            : nil
+        let (threads, antigravityMetadata, codexDesktopThreads) = lock.withLock {
+            guard threadPlan.shouldRead || antigravityPlan.shouldRead || codexDesktopPlan.shouldRead else {
+                return (threadPlan.cached, antigravityPlan.cached, codexDesktopPlan.cached)
             }
             let currentEligibility = ProcessRadar.metadataEligibility(
                 enrolledAgents: preferences.enrolledAgents,
@@ -519,18 +527,33 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                     ? t3MetadataPoll.commit(updatedThreads, isEligible: currentEligibility.t3) : threadPlan.cached,
                 antigravityPlan.shouldRead
                     ? antigravityMetadataPoll.commit(updatedAntigravity, isEligible: currentEligibility.antigravity)
-                    : antigravityPlan.cached
+                    : antigravityPlan.cached,
+                codexDesktopPlan.shouldRead
+                    ? codexDesktopMetadataPoll.commit(updatedCodexDesktop, isEligible: currentEligibility.codexDesktop)
+                    : codexDesktopPlan.cached
             )
         }
 
-        let detailPlan = lock.withLock {
-            liveConsolePoll.prepareRead(threads: threads, now: sampleTime)
+        let sessions: [AntigravitySession]
+        if case .available(let active) = antigravityMetadata {
+            sessions = Array(active.prefix(PulseKeyProtocol.maxLanes))
+        } else {
+            sessions = []
         }
-        let updatedDetails = detailPlan.shouldRead ? t3MetadataReader.readLiveDetails(for: threads) : nil
-        let details = lock.withLock {
-            detailPlan.shouldRead
-                ? liveConsolePoll.commit(updatedDetails, threads: threads)
-                : detailPlan.cached
+        let detailPlan = lock.withLock {
+            liveConsolePoll.prepareRead(threads: threads, sessions: sessions, now: sampleTime)
+        }
+        let details: LiveConsoleDetails
+        if detailPlan.shouldRead {
+            let t3 = t3MetadataReader.readLiveDetails(for: threads)
+            let antigravity = antigravityMetadataReader.readLiveOperations(for: sessions) {
+                lock.withLock { liveConsolePoll.isVisible }
+            }
+            details = lock.withLock {
+                liveConsolePoll.commit(t3: t3, antigravity: antigravity, threads: threads, sessions: sessions)
+            }
+        } else {
+            details = detailPlan.cached
         }
 
         lock.lock()
@@ -552,13 +575,15 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             exclusionPolicy: currentPolicy,
             now: now,
             includeConsole: liveConsolePoll.isVisible,
-            antigravityMetadata: antigravityMetadata
+            antigravityMetadata: antigravityMetadata,
+            codexDesktopThreads: codexDesktopThreads
         ) { eligible in
             eligible ? threads : []
         }
         agentStatuses = statuses
         if liveConsolePoll.isVisible {
-            liveConsoleCards = radar.liveConsoleCards(statuses: statuses, threads: evaluatedThreads, details: details)
+            liveConsoleCards = radar.liveConsoleCards(statuses: statuses, threads: evaluatedThreads,
+                                                      details: details.t3, antigravityOperations: details.antigravity)
         }
 
         let telemetry = radar.buildTelemetry(
