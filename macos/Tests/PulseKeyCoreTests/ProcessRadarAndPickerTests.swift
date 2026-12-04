@@ -3,6 +3,29 @@ import XCTest
 @testable import PulseKeyCore
 
 final class ProcessRadarAndPickerTests: XCTestCase {
+    func testCodexEnrollmentDistinguishesCLIFromDesktop() {
+        XCTAssertTrue(PulseKeyPreferences.default.enrolledAgents.isEmpty)
+        for name in ["codex", "Codex-CLI (Preview)"] {
+            let agent = EnrolledAgent(displayName: name, processName: name)
+            XCTAssertTrue(agent.isCodexCLI)
+            XCTAssertFalse(agent.isCodexDesktop)
+        }
+        for name in ["ChatGPT", "Codex Desktop"] {
+            let agent = EnrolledAgent(displayName: name, processName: name)
+            XCTAssertTrue(agent.isCodexDesktop)
+            XCTAssertFalse(agent.isCodexCLI)
+        }
+        let desktop = EnrolledAgent(displayName: "Desktop", processName: "codex", bundleIdentifier: "com.openai.codex")
+        XCTAssertTrue(desktop.isCodexDesktop)
+        XCTAssertFalse(desktop.isCodexCLI)
+        let t3 = EnrolledAgent(displayName: "T3 Code", processName: "codex", bundleIdentifier: "com.t3tools.t3code")
+        XCTAssertFalse(t3.isCodexDesktop)
+        XCTAssertFalse(t3.isCodexCLI)
+        let unrelated = EnrolledAgent(displayName: "ChatGPT", processName: "ChatGPT", bundleIdentifier: "other.chat")
+        XCTAssertFalse(unrelated.isCodexDesktop)
+        XCTAssertFalse(unrelated.isCodexCLI)
+    }
+
     func testEnrolledHostsClaimDescendantsBeforeStandaloneCLI() {
         let codex = EnrolledAgent(displayName: "Codex CLI", processName: "codex")
         let t3 = EnrolledAgent(displayName: "T3 Code", processName: "T3 Code", bundleIdentifier: "com.t3tools.t3code")
@@ -23,10 +46,36 @@ final class ProcessRadarAndPickerTests: XCTestCase {
             ProcessSample(pid: 21, pgid: 21, ppid: 20, name: "codex", cpuPercent: 37),
             ProcessSample(pid: 30, pgid: 30, ppid: 1, name: "codex", cpuPercent: 4)
         ]
-        let statuses = ProcessRadar().evaluate(enrolledAgents: [codex, t3, chat, antigravity], samples: samples,
-                                               isSystemFrozen: false, exclusionPolicy: ExclusionPolicy())
+        let enrolled = [codex, t3, chat, antigravity]
+        let radar = ProcessRadar()
+        let statuses = radar.evaluate(enrolledAgents: enrolled, samples: samples,
+                                      isSystemFrozen: false, exclusionPolicy: ExclusionPolicy())
         XCTAssertEqual(statuses.map(\.matchingPIDs), [[30], [10], [20], []])
         XCTAssertEqual(statuses.map(\.totalCPUPercent), [4, 0, 37, 0])
+
+        func cliEligible(_ agents: [EnrolledAgent], _ samples: [ProcessSample], frozen: Bool = false) -> Bool {
+            ProcessRadar.metadataEligibility(enrolledAgents: agents, samples: samples, isSystemFrozen: frozen,
+                                              exclusionPolicy: ExclusionPolicy()).codexCLI
+        }
+        let hostsOnly = samples.filter { $0.pid != 30 }
+        XCTAssertTrue(cliEligible(enrolled, samples))
+        XCTAssertFalse(cliEligible(enrolled, hostsOnly))
+        XCTAssertFalse(cliEligible([t3, chat, antigravity], samples))
+        XCTAssertFalse(cliEligible(enrolled, samples, frozen: true))
+        let stoppedCLI = ProcessSample(pid: 30, pgid: 30, ppid: 1, name: "codex", isStopped: true)
+        XCTAssertFalse(cliEligible(enrolled, hostsOnly + [stoppedCLI]))
+        var disabledCLI = codex
+        disabledCLI.isEnabled = false
+        XCTAssertFalse(cliEligible([disabledCLI, t3, chat, antigravity], samples))
+
+        let staleCLIThreads = [CodexDesktopThread(id: "stale", model: nil, effort: nil, title: nil,
+                                                  startedAt: nil, operations: [])]
+        let withoutStandalone = radar.evaluate(enrolledAgents: enrolled, samples: hostsOnly, isSystemFrozen: false,
+                                                exclusionPolicy: ExclusionPolicy(), now: Date(),
+                                                codexCLIThreads: staleCLIThreads) { _ in [] }.statuses[0]
+        XCTAssertEqual(withoutStandalone.matchingPIDs, [])
+        XCTAssertEqual(withoutStandalone.state, .idle)
+        XCTAssertEqual(withoutStandalone.codexThreads, [])
     }
 
     func testIdleTickerKeepsTheEnrolledAppNameAcrossProcessJitter() {
