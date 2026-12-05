@@ -54,6 +54,8 @@ public struct CoordinatorSnapshot: Sendable {
     public let liveConsoleCards: [LiveConsoleCard]
     public let latestPulse: PulseMessage
     public let laneAgentIDs: [UUID]
+    /// Mac-only labels in display lane order.
+    public let laneModelLabels: [String?]
     public let frozenTargets: [FrozenTarget]
     public let activeGate: ActiveGateSession?
     public let lastFocusResult: FocusJumpResult?
@@ -79,6 +81,7 @@ public struct CoordinatorSnapshot: Sendable {
             liveConsoleCards == other.liveConsoleCards &&
             latestPulse == other.latestPulse &&
             laneAgentIDs == other.laneAgentIDs &&
+            laneModelLabels == other.laneModelLabels &&
             frozenTargets == other.frozenTargets &&
             activeGate == other.activeGate &&
             lastFocusResult == other.lastFocusResult &&
@@ -134,6 +137,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var agentStatuses: [AgentLiveStatus] = []
     private var latestPulse: PulseMessage
     private var laneAgentIDs: [UUID] = []
+    private var laneModelLabels: [String?] = []
     private var encodedPulse: Data?
     private var telemetryTest: (mode: TelemetryTest, until: DispatchTime)?
     private var pendingGate: PendingGateEntry?
@@ -366,6 +370,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             liveConsoleCards: liveConsoleCards,
             latestPulse: latestPulse,
             laneAgentIDs: laneAgentIDs,
+            laneModelLabels: laneModelLabels,
             frozenTargets: freezeController.frozenTargets,
             activeGate: pendingGate?.session,
             lastFocusResult: lastFocusResult,
@@ -608,6 +613,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             ? telemetry.pulse.preservingPhase(from: latestPulse, clockMilliseconds: PulseKeyProtocol.ecgClockMilliseconds)
             : telemetry.pulse
         laneAgentIDs = telemetry.laneAgentIDs
+        laneModelLabels = telemetry.laneModelLabels
         var heartbeatChanged = false
         if latestPulse != pulse {
             if sampleTimer != nil && prefs.hardware.audioBeepEnabled {

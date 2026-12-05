@@ -177,17 +177,20 @@ final class MultiLaneTests: XCTestCase {
         XCTAssertEqual(lanes.map(\.state), [.running, .running])
         XCTAssertNotEqual(lanes[0].bpm, lanes[1].bpm)
         XCTAssertEqual(telemetry.laneAgentIDs, [t3.id, t3.id])
+        XCTAssertEqual(telemetry.laneModelLabels, ["gemini-4", "gpt-6.2"])
         XCTAssertEqual(telemetry.pulse.agent, "T3 Code")
-        XCTAssertEqual(telemetry.pulse.msg, "RUN: HYD-H gemini-4")
+        XCTAssertEqual(telemetry.pulse.msg, "RUN: HYD-H + SOL-H")
         XCTAssertEqual(telemetry.pulse.dots.first, 2)
         let single = evaluate(1, threads: Array(threads.suffix(1)))
         XCTAssertEqual(single.pulse.displayLanes.count, 1)
         XCTAssertEqual(single.pulse.msg, "RUN: SOL-H gpt-6.2")
+        XCTAssertEqual(single.laneModelLabels, ["gpt-6.2"])
         for seconds in [2.0, 3.0] {
             let idle = evaluate(seconds, threads: [])
             XCTAssertEqual(idle.pulse.state, .idle)
             XCTAssertEqual(idle.pulse.displayLanes.count, 1)
             XCTAssertEqual(idle.pulse.msg, "IDLE: T3 Code")
+            XCTAssertEqual(idle.laneModelLabels, [nil])
             XCTAssertEqual(idle.pulse.dots.first, 1)
         }
 
@@ -208,5 +211,62 @@ final class MultiLaneTests: XCTestCase {
             }
             XCTAssertTrue(result.threads.isEmpty)
         }
+    }
+
+    func testDualModelTickerUsesTheFullBudgetBeforeFallingBack() throws {
+        let exact = t3Telemetry([
+            ("antigravity", "g-4🐟-hydrogen", "high"),
+            ("codex", "gpt-6-sol", "high")
+        ])
+        XCTAssertEqual(exact.pulse.msg, "RUN: HYD-H g-4 + SOL-H gpt-6")
+        XCTAssertEqual(exact.pulse.msg.utf8.count, 28)
+
+        let overflow = t3Telemetry([
+            ("antigravity", "g-4-hydrogen", "high"),
+            ("codex", "gpt-6x-sol", "high")
+        ])
+        XCTAssertEqual(overflow.pulse.msg, "RUN: HYD-H + SOL-H")
+
+        for telemetry in [exact, overflow] {
+            let line = try ProtocolCodec.encodeLine(.pulse(telemetry.pulse), ecgClockMilliseconds: 959_999)
+            XCTAssertLessThanOrEqual(line.count, 512)
+            XCTAssertEqual(line.last, 0x0A)
+            XCTAssertEqual(try JSONDecoder().decode(PulseMessage.self, from: line), telemetry.pulse)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+            let lanes = try XCTUnwrap(fields["lanes"] as? [[String: Any]])
+            let wireLaneKeys: Set<String> = ["tag", "color", "bpm", "amp", "state"]
+            XCTAssertEqual(lanes.map { Set($0.keys) }, [wireLaneKeys, wireLaneKeys])
+        }
+    }
+
+    func testThreeOrMoreThreadsShowTwoTagsAndTheRemainingVisibleCount() {
+        let models: [(String, String?, String?)] = [
+            ("antigravity", "gemini-4-hydrogen", "high"), ("codex", "gpt-6.2-sol", "high"),
+            ("claude", "claude-opus", "medium"), ("codex", "gpt-6.1-sol", "low")
+        ]
+        for count in [3, 4] {
+            let telemetry = t3Telemetry(Array(models.prefix(count)))
+            XCTAssertEqual(telemetry.pulse.displayLanes.map(\.tag), ["HYD-H", "SOL-H", "CLD-M"])
+            XCTAssertEqual(telemetry.laneModelLabels, ["gemini-4", "gpt-6.2", "claude-opus"])
+            XCTAssertEqual(telemetry.pulse.msg, "RUN: HYD-H + SOL-H (+1)")
+        }
+
+        let wideTags = t3Telemetry([
+            ("abcdefgh", nil, nil), ("ijklmnop", nil, nil), ("qrstuvwx", nil, nil)
+        ])
+        XCTAssertEqual(wideTags.pulse.msg, "RUN: ABCDEFGH+IJKLMNOP (+1)")
+        XCTAssertLessThanOrEqual(wideTags.pulse.msg.utf8.count, 28)
+    }
+
+    private func t3Telemetry(_ models: [(provider: String, model: String?, effort: String?)]) -> RadarTelemetry {
+        let t3 = EnrolledAgent(displayName: "T3 Code", processName: "T3 Code", bundleIdentifier: "com.t3tools.t3code")
+        let status = AgentLiveStatus(agent: t3, matchingPIDs: [42], matchingPGIDs: [42],
+                                     totalCPUPercent: 20, state: .running, statusDetail: "")
+        let threads = models.enumerated().map { index, selection in
+            T3ActiveThread(provider: selection.provider, model: selection.model, effort: selection.effort,
+                           runKey: T3RunKey(threadID: "thread-\(index)", ordinal: 1))
+        }
+        return ProcessRadar().buildTelemetry(statuses: [status], isSystemFrozen: false, hasActiveGate: false,
+                                             t3Threads: threads)
     }
 }

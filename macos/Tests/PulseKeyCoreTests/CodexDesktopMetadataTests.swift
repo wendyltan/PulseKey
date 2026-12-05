@@ -186,7 +186,7 @@ final class CodexDesktopMetadataTests: XCTestCase {
                 let pulse = radar.buildPulseMessage(statuses: [status], isSystemFrozen: false, hasActiveGate: false)
                 XCTAssertEqual(pulse.state, .running)
                 XCTAssertEqual(pulse.bpm, 118)
-                XCTAssertEqual(pulse.msg, "RUN: SOL-H gpt-6.2")
+                XCTAssertEqual(pulse.msg, "RUN: SOL-H + CDX-XH")
                 XCTAssertEqual(pulse.displayLanes.map(\.tag), ["SOL-H", "CDX-XH"])
                 XCTAssertTrue(pulse.displayLanes.allSatisfy { $0.bpm >= 118 && $0.state == .running })
                 XCTAssertTrue(pulse.displayLanes.allSatisfy { $0.tag.utf8.count <= 8 })
@@ -355,7 +355,8 @@ final class CodexDesktopMetadataTests: XCTestCase {
             ])
             XCTAssertEqual(snapshot.latestPulse.agent, Self.cli.displayName)
             XCTAssertEqual(snapshot.latestPulse.bpm, 118)
-            XCTAssertEqual(snapshot.latestPulse.msg, "RUN: SOL-H gpt-6.2")
+            XCTAssertEqual(snapshot.latestPulse.msg, "RUN: SOL-H + SOL-H")
+            XCTAssertEqual(snapshot.laneModelLabels, ["gpt-6.2", "gpt-6.2"])
 
             XCTAssertFalse(coordinator.setLiveConsoleVisible(false, on: .popover))
             coordinator.refreshProcessesAndTelemetry()
