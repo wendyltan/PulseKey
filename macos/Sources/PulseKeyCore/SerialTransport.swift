@@ -1,5 +1,7 @@
 import Darwin
 import Foundation
+import IOKit
+import IOKit.serial
 
 public struct SerialPortDescriptor: Identifiable, Hashable, Sendable {
     public let path: String
@@ -22,6 +24,35 @@ public enum SerialTransportError: Error, Sendable, Equatable {
 
 public protocol SerialPortDiscovery: Sendable {
     func availableUSBModemPorts() -> [SerialPortDescriptor]
+}
+
+public struct IOKitSerialPortDiscovery: SerialPortDiscovery {
+    public init() {}
+
+    public func availableUSBModemPorts() -> [SerialPortDescriptor] {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOSerialBSDServiceValue),
+                                           &iterator) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(iterator) }
+
+        var ports: [SerialPortDescriptor] = []
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            guard let path = IORegistryEntryCreateCFProperty(service, kIOCalloutDeviceKey as CFString,
+                                                            kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
+                  path.hasPrefix("/dev/cu.usbmodem") else { continue }
+
+            // The serial service sits below the USB device in the IOService plane.
+            let parents = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+            let vendor = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "idVendor" as CFString,
+                                                         kCFAllocatorDefault, parents) as? NSNumber
+            let product = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "idProduct" as CFString,
+                                                          kCFAllocatorDefault, parents) as? NSNumber
+            guard vendor?.intValue == 0x303A, product?.intValue == 0x1001 else { continue }
+            ports.append(SerialPortDescriptor(path: path))
+        }
+        return ports.sorted { $0.path < $1.path }
+    }
 }
 
 public struct FileSystemSerialPortDiscovery: SerialPortDiscovery {
@@ -127,8 +158,8 @@ public final class POSIXSerialConnection: SerialConnection, @unchecked Sendable 
         source.setEventHandler { [weak self] in
             self?.handleReadable()
         }
-        source.setCancelHandler { [weak self] in
-            self?.closeFDOnly()
+        source.setCancelHandler {
+            Darwin.close(openedFD)
         }
         self.readSource = source
         source.resume()
@@ -173,7 +204,8 @@ public final class POSIXSerialConnection: SerialConnection, @unchecked Sendable 
     public func close() {
         lock.lock()
         let source = readSource
-        let wasOpen = _isOpen
+        let currentFD = fd
+        fd = -1
         _isOpen = false
         readSource = nil
         lineBuffer.removeAll(keepingCapacity: false)
@@ -181,19 +213,7 @@ public final class POSIXSerialConnection: SerialConnection, @unchecked Sendable 
 
         if let source {
             source.cancel()
-        } else if wasOpen {
-            closeFDOnly()
-        }
-    }
-
-    private func closeFDOnly() {
-        lock.lock()
-        let currentFD = fd
-        fd = -1
-        _isOpen = false
-        lock.unlock()
-
-        if currentFD >= 0 {
+        } else if currentFD >= 0 {
             Darwin.close(currentFD)
         }
     }

@@ -141,6 +141,81 @@ private final class StubWindowActivator: WindowActivator, @unchecked Sendable {
 }
 
 final class CoordinatorAndSocketTests: XCTestCase {
+    func testReconnectSkipsWrongMACAndSavesOnlyVerifiedPort() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pk-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let savedPath = "/dev/cu.usbmodem13201"
+        let newPath = "/dev/cu.usbmodem14101"
+        let boundMAC = "48:CA:43:A4:CB:D0"
+        let prefsStore = PreferencesStore(fileURL: tempDir.appendingPathComponent("prefs.json"))
+        prefsStore.save(PulseKeyPreferences(
+            hardware: HardwareConfig(preferredPortPath: savedPath, boundDeviceMAC: boundMAC)
+        ))
+        let discovery = FakePortDiscovery()
+        discovery.setPorts([SerialPortDescriptor(path: savedPath), SerialPortDescriptor(path: newPath)])
+        let factory = FakeSerialConnectionFactory()
+        let coordinator = PulseKeyCoordinator(
+            preferencesStore: prefsStore, portDiscovery: discovery, connectionFactory: factory,
+            processSampler: StubProcessSampler()
+        )
+
+        coordinator.refreshPortsAndAutoConnect()
+        let wrongBoard = try XCTUnwrap(factory.lastConnection)
+        XCTAssertEqual(wrongBoard.portPath, savedPath)
+        wrongBoard.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D1"}"#)
+        XCTAssertEqual(coordinator.snapshot().connectionStatus, .offline)
+        XCTAssertTrue(wrongBoard.sentLines.isEmpty)
+
+        coordinator.refreshPortsAndAutoConnect()
+        let boundBoard = try XCTUnwrap(factory.lastConnection)
+        XCTAssertEqual(boundBoard.portPath, newPath)
+        XCTAssertEqual(prefsStore.load().hardware.preferredPortPath, savedPath)
+        let hello = #"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#
+        wrongBoard.simulateIncomingLine(hello)
+        XCTAssertEqual(coordinator.snapshot().connectionStatus, .offline)
+        boundBoard.simulateIncomingLine(hello)
+        XCTAssertEqual(coordinator.snapshot().connectionStatus, .connected)
+        XCTAssertEqual(coordinator.snapshot().deviceMAC, boundMAC)
+        XCTAssertEqual(prefsStore.load().hardware.preferredPortPath, newPath)
+        XCTAssertEqual(prefsStore.load().hardware.boundDeviceMAC, boundMAC)
+    }
+
+    func testReconnectSkipsPortThatNeverAnswersHandshake() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pk-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let silentPort = SerialPortDescriptor(path: "/dev/cu.usbmodem101")
+        let boundPort = SerialPortDescriptor(path: "/dev/cu.usbmodem201")
+        let prefsStore = PreferencesStore(fileURL: tempDir.appendingPathComponent("prefs.json"))
+        prefsStore.save(PulseKeyPreferences(hardware: HardwareConfig(
+            preferredPortPath: silentPort.path, boundDeviceMAC: "48:CA:43:A4:CB:D0"
+        )))
+        let discovery = FakePortDiscovery()
+        discovery.setPorts([silentPort, boundPort])
+        let factory = FakeSerialConnectionFactory()
+        let coordinator = PulseKeyCoordinator(
+            preferencesStore: prefsStore, portDiscovery: discovery, connectionFactory: factory,
+            processSampler: StubProcessSampler(), handshakePingDelay: 0.01
+        )
+        let timedOut = expectation(description: "Nonresponsive serial port is released")
+        coordinator.onSnapshotChanged = {
+            if $0.lastEventNote == "PulseKey handshake timed out" { timedOut.fulfill() }
+        }
+
+        coordinator.refreshPortsAndAutoConnect()
+        let silentBoard = try XCTUnwrap(factory.lastConnection)
+        XCTAssertEqual(silentBoard.portPath, silentPort.path)
+        wait(for: [timedOut], timeout: 3)
+        XCTAssertFalse(silentBoard.isOpen)
+        XCTAssertEqual(silentBoard.sentLines.count, 1)
+        XCTAssertTrue(silentBoard.sentLines.first?.contains(#""t":"ping""#) == true)
+
+        coordinator.refreshPortsAndAutoConnect()
+        let boundBoard = try XCTUnwrap(factory.lastConnection)
+        XCTAssertEqual(boundBoard.portPath, boundPort.path)
+        boundBoard.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#)
+        XCTAssertEqual(coordinator.snapshot().connectionStatus, .connected)
+    }
+
     func testSnapshotPublicationTracksDisplayChangesAndPickerVisibility() {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pk-\(UUID())")
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -400,10 +475,12 @@ final class CoordinatorAndSocketTests: XCTestCase {
         XCTAssertEqual(offlineResp.outcome, .hardwareOffline)
         XCTAssertFalse(offlineResp.allowsExecution)
 
-        // 5. Replug with verified MAC resumes PGID 770 with SIGCONT.
-        discovery.setPorts([SerialPortDescriptor(path: "/dev/cu.usbmodem101")])
+        // 5. Replug into another USB port; verified MAC resumes PGID 770 with SIGCONT.
+        let repluggedPath = "/dev/cu.usbmodem201"
+        discovery.setPorts([SerialPortDescriptor(path: repluggedPath)])
         coordinator.refreshPortsAndAutoConnect()
         let repluggedConn = try XCTUnwrap(connFactory.lastConnection)
+        XCTAssertEqual(repluggedConn.portPath, repluggedPath)
         repluggedConn.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#)
         XCTAssertEqual(signalSender.events.last?.pgid, 770)
         XCTAssertEqual(signalSender.events.last?.signal, SIGCONT)
@@ -467,10 +544,14 @@ final class CoordinatorAndSocketTests: XCTestCase {
         }
 
         // Disconnecting before `hello` must NOT trigger unplug soft-freeze.
+        let port = try XCTUnwrap(discovery.availableUSBModemPorts().first)
+        discovery.setPorts([])
         fakeConn.simulateHardwareUnplug()
         XCTAssertTrue(signalSender.events.isEmpty)
+        coordinator.refreshPortsAndAutoConnect()
 
         // Reconnect and complete `hello` -> now `.connected` and `cfg` is transmitted.
+        discovery.setPorts([port])
         coordinator.refreshPortsAndAutoConnect()
         let secondConn = try XCTUnwrap(connFactory.lastConnection)
         secondConn.simulateIncomingLine(#"{"t":"hello","v":1,"fw":"0.1.0","board":"waveshare-s3-1.47","mac":"48:CA:43:A4:CB:D0"}"#)

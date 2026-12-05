@@ -88,6 +88,8 @@ public struct CoordinatorSnapshot: Sendable {
 
 /// Thread-safe core coordinator managing serial I/O, hotplug, radar, soft-freeze, focus jump, and gate socket.
 public final class PulseKeyCoordinator: @unchecked Sendable {
+    private static let portRetryDelay = DispatchTimeInterval.seconds(5)
+
     private enum TelemetryTest {
         case peak, dual
 
@@ -122,7 +124,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     private var connection: SerialConnection?
     private var hasCompletedHandshake = false
     private var wasConnectedForUnplugFreeze = false
+    private var isFreezingOnDisconnect = false
     private var suppressedAutoConnectPorts: Set<String> = []
+    private var portRetryAfter: [String: DispatchTime] = [:]
     private var handshakePingTask: DispatchWorkItem?
     private var connectedPortPath: String?
     private var connectedMAC: String?
@@ -157,7 +161,7 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
     public init(
         preferencesStore: PreferencesStore = PreferencesStore(),
-        portDiscovery: SerialPortDiscovery = FileSystemSerialPortDiscovery(),
+        portDiscovery: SerialPortDiscovery = IOKitSerialPortDiscovery(),
         connectionFactory: SerialConnectionFactory = POSIXSerialConnectionFactory(),
         processSampler: ProcessSampler = MacOSProcessSampler(),
         signalSender: SignalSender = POSIXSignalSender(),
@@ -376,36 +380,51 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     public func refreshPortsAndAutoConnect(clearManualSuppression: Bool = false) {
         let ports = portDiscovery.availableUSBModemPorts()
         let presentPaths = Set(ports.map(\.path))
+        let now = DispatchTime.now()
 
         lock.lock()
         availablePorts = ports
         if clearManualSuppression {
             suppressedAutoConnectPorts.removeAll()
+            portRetryAfter.removeAll()
         } else {
             // Once a manually-disconnected cable is physically unplugged, allow replug to auto-connect again.
             suppressedAutoConnectPorts = suppressedAutoConnectPorts.intersection(presentPaths)
+            portRetryAfter = portRetryAfter.filter { presentPaths.contains($0.key) && $0.value > now }
         }
-        let currentlyOpen = connection?.isOpen == true
-        let currentPath = connectedPortPath
+        let current = connection
         let preferredPath = preferences.hardware.preferredPortPath
-        let suppressed = suppressedAutoConnectPorts
+        let eligiblePorts = ports.filter {
+            !suppressedAutoConnectPorts.contains($0.path) && portRetryAfter[$0.path] == nil
+        }
         lock.unlock()
 
-        if currentlyOpen, let currentPath, !ports.contains(where: { $0.path == currentPath }) {
-            handleUnexpectedDisconnect()
-            return
-        }
-
-        let eligiblePorts = ports.filter { !suppressed.contains($0.path) }
-        if !currentlyOpen, let target = selectPort(from: eligiblePorts, preferredPath: preferredPath) {
-            connect(to: target.path)
+        if let current, !current.isOpen || !presentPaths.contains(current.portPath) {
+            handleUnexpectedDisconnect(expectedConnection: current)
+        } else if current == nil, let target = selectPort(from: eligiblePorts, preferredPath: preferredPath) {
+            connect(to: target.path, automatically: true)
         } else {
             notifySnapshot()
         }
     }
 
     public func connect(to portPath: String) {
+        connect(to: portPath, automatically: false)
+    }
+
+    private func connect(to portPath: String, automatically: Bool) {
         lock.lock()
+        guard !isFreezingOnDisconnect else {
+            lock.unlock()
+            return
+        }
+        if automatically {
+            guard connection == nil, availablePorts.contains(where: { $0.path == portPath }),
+                  !suppressedAutoConnectPorts.contains(portPath), portRetryAfter[portPath] == nil else {
+                lock.unlock()
+                return
+            }
+        }
         let existing = connection
         let oldPingTask = handshakePingTask
         connection = nil
@@ -418,14 +437,15 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         boardFPS = nil
         handshakePingTask = nil
         suppressedAutoConnectPorts.remove(portPath)
-        lock.unlock()
+        portRetryAfter.removeValue(forKey: portPath)
 
         oldPingTask?.cancel()
         existing?.close()
 
         let conn = connectionFactory.makeConnection(portPath: portPath)
-        conn.onLineReceived = { [weak self] line in
-            self?.handleSerialLine(line)
+        conn.onLineReceived = { [weak self, weak conn] line in
+            guard let conn else { return }
+            self?.handleSerialLine(line, from: conn)
         }
         conn.onDisconnected = { [weak self, weak conn] _ in
             guard let conn else { return }
@@ -440,19 +460,16 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                 self.sendHandshakePingIfNeeded(for: conn)
             }
 
-            lock.lock()
             connection = conn
             connectedPortPath = portPath
-            preferences.hardware.preferredPortPath = portPath
             handshakePingTask = pingWork
             lastEventNote = "Awaiting handshake \(URL(fileURLWithPath: portPath).lastPathComponent)"
-            preferencesStore.save(preferences)
             lock.unlock()
 
             queue.asyncAfter(deadline: .now() + .milliseconds(pingDelayMs), execute: pingWork)
             notifySnapshot()
         } catch {
-            lock.lock()
+            portRetryAfter[portPath] = .now() + Self.portRetryDelay
             lastEventNote = "Serial open failed: \(portPath)"
             lock.unlock()
             notifySnapshot()
@@ -921,35 +938,48 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
     // MARK: - Internal Serial Handlers
 
     public func handleSerialLine(_ line: String) {
+        guard let source = lock.withLock({ connection }) else { return }
+        handleSerialLine(line, from: source)
+    }
+
+    private func handleSerialLine(_ line: String, from source: SerialConnection) {
         guard let message = try? ProtocolCodec.decodeDeviceLine(line) else {
             return
         }
 
         switch message {
         case .hello(let hello):
-            let wasFrozen = freezeController.isFrozen
-            let resumeSamples = wasFrozen ? processSampler.sampleProcesses() : nil
-            let boundMACBefore: String? = lock.withLock {
-                if preferences.hardware.boundDeviceMAC == nil || preferences.hardware.boundDeviceMAC?.isEmpty == true {
-                    preferences.hardware.boundDeviceMAC = hello.mac
-                }
-                return preferences.hardware.boundDeviceMAC
-            }
-            let resumed = (wasFrozen && resumeSamples != nil)
-                ? freezeController.resumeOnVerifiedReconnect(
-                    incomingMAC: hello.mac,
-                    boundMAC: boundMACBefore,
-                    samples: resumeSamples!
-                )
-                : nil
-
+            let resumeSamples = freezeController.isFrozen ? processSampler.sampleProcesses() : nil
             lock.lock()
+            guard connection === source, source.isOpen else {
+                lock.unlock()
+                return
+            }
+            if let boundMAC = preferences.hardware.boundDeviceMAC, !boundMAC.isEmpty,
+               boundMAC.caseInsensitiveCompare(hello.mac) != .orderedSame {
+                lock.unlock()
+                handleUnexpectedDisconnect(
+                    expectedConnection: source,
+                    handshakeFailure: "MAC mismatch: \(hello.mac)"
+                )
+                return
+            }
+
+            if preferences.hardware.boundDeviceMAC?.isEmpty != false {
+                preferences.hardware.boundDeviceMAC = hello.mac
+            }
+            let resumed = resumeSamples.flatMap {
+                freezeController.resumeOnVerifiedReconnect(
+                    incomingMAC: hello.mac, boundMAC: preferences.hardware.boundDeviceMAC, samples: $0
+                )
+            }
             let pingTask = handshakePingTask
             handshakePingTask = nil
             hasCompletedHandshake = true
             wasConnectedForUnplugFreeze = true
             connectedMAC = hello.mac
             connectedFirmware = hello.fw
+            preferences.hardware.preferredPortPath = source.portPath
             if let resumed {
                 lastEventNote = "Verified \(hello.mac); resumed \(resumed.affectedPGIDs.count) group(s)"
             } else {
@@ -964,12 +994,17 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
             refreshProcessesAndTelemetry()
 
         case .button(let btn):
-            if btn.action.lowercased() == "focus" {
+            if btn.action.lowercased() == "focus",
+               lock.withLock({ connection === source && hasCompletedHandshake }) {
                 _ = triggerFocusJump()
             }
 
         case .gateResponse(let resp):
             lock.lock()
+            guard connection === source, hasCompletedHandshake else {
+                lock.unlock()
+                return
+            }
             let entry = pendingGate
             if entry?.session.id == resp.id {
                 pendingGate = nil
@@ -996,6 +1031,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
 
         case .pong(let pong):
             lock.lock()
+            guard connection === source, hasCompletedHandshake else {
+                lock.unlock()
+                return
+            }
             boardFPS = pong.fps
             lock.unlock()
             notifySnapshot()
@@ -1028,14 +1067,21 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         }
     }
 
-    private func handleUnexpectedDisconnect(expectedConnection: SerialConnection? = nil) {
+    private func handleUnexpectedDisconnect(
+        expectedConnection conn: SerialConnection,
+        handshakeFailure: String? = nil
+    ) {
         lock.lock()
-        guard let conn = connection, expectedConnection == nil || conn === expectedConnection else {
+        guard connection === conn, handshakeFailure == nil || !hasCompletedHandshake else {
             lock.unlock()
             return
         }
+        if !hasCompletedHandshake {
+            portRetryAfter[conn.portPath] = .now() + Self.portRetryDelay
+        }
         let pingTask = handshakePingTask
         let shouldFreeze = wasConnectedForUnplugFreeze && preferences.unplugSoftFreezeEnabled
+        isFreezingOnDisconnect = shouldFreeze
         let enrolled = preferences.enrolledAgents
         let exclusions = preferences.userExclusions
         let mac = connectedMAC ?? preferences.hardware.boundDeviceMAC
@@ -1050,6 +1096,9 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         connectedFirmware = nil
         boardFPS = nil
         handshakePingTask = nil
+        if !shouldFreeze {
+            lastEventNote = handshakeFailure ?? "PulseKey disconnected"
+        }
         lock.unlock()
 
         pingTask?.cancel()
@@ -1076,9 +1125,10 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
                 exclusionPolicy: policy,
                 deviceMAC: mac
             )
-            setEventNote("Unplugged: froze \(result.affectedPGIDs.count) group(s)")
-        } else {
-            setEventNote("PulseKey disconnected")
+            lock.withLock {
+                lastEventNote = "Unplugged: froze \(result.affectedPGIDs.count) group(s)"
+                isFreezingOnDisconnect = false
+            }
         }
         refreshProcessesAndTelemetry()
     }
@@ -1092,6 +1142,13 @@ public final class PulseKeyCoordinator: @unchecked Sendable {
         guard let data = try? ProtocolCodec.encodeLine(.ping(PingMessage())) else { return }
         do {
             try targetConn.send(data)
+            queue.asyncAfter(deadline: .now() + .seconds(1)) { [weak self, weak targetConn] in
+                guard let self, let targetConn else { return }
+                self.handleUnexpectedDisconnect(
+                    expectedConnection: targetConn,
+                    handshakeFailure: "PulseKey handshake timed out"
+                )
+            }
         } catch {
             handleUnexpectedDisconnect(expectedConnection: targetConn)
         }
