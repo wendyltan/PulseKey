@@ -692,9 +692,11 @@ private struct HardwareTabView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 if store.availablePorts.isEmpty && store.connectedPortPath == nil {
-                    Text("未检测到 PulseKey 串口\n请换数据线、换 USB 口或直连 Mac")
+                    Text("NO SERIAL PORT\nTRY DATA CABLE / DIRECT USB")
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .help("屏幕亮起只表示已供电。请换支持数据传输的线或 USB 口，再点 SCAN。")
+                        .help("Screen power only confirms 5V. Try a data-capable USB cable, another port, or direct Mac connection, then click SCAN.")
                 } else {
                     Menu {
                         ForEach(store.availablePorts) { port in
