@@ -24,10 +24,12 @@ extension EnrolledAgent {
 struct RadarTelemetry {
     let pulse: PulseMessage
     let laneAgentIDs: [UUID]
+    let laneModelLabels: [String?]
 
-    init(_ pulse: PulseMessage, laneAgentIDs: [UUID] = []) {
+    init(_ pulse: PulseMessage, laneAgentIDs: [UUID] = [], laneModelLabels: [String?] = []) {
         self.pulse = pulse
         self.laneAgentIDs = laneAgentIDs
+        self.laneModelLabels = laneModelLabels
     }
 }
 
@@ -123,6 +125,16 @@ struct LaneCandidate {
         return PulseLane(tag: tag, color: color, bpm: state.defaultBPM + cpuBoost + bpmOffset, amp: amp, state: state)
     }
 
+    var modelLabel: String? {
+        guard var label = model?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        for suffix in ["-hydrogen", "-sol"] where label.lowercased().hasSuffix(suffix) {
+            label.removeLast(suffix.count)
+        }
+        let cleaned = ProtocolSanitizer.truncateASCII(label, maxChars: label.unicodeScalars.count)
+            .trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     var message: String {
         let label: String
         switch state {
@@ -134,13 +146,7 @@ struct LaneCandidate {
         }
         let prefix = "\(label): "
         if let provider {
-            var modelLabel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            for suffix in ["-hydrogen", "-sol"] where modelLabel.lowercased().hasSuffix(suffix) {
-                modelLabel.removeLast(suffix.count)
-            }
-            let cleaned = ProtocolSanitizer.truncateASCII(modelLabel, maxChars: modelLabel.unicodeScalars.count)
-                .trimmingCharacters(in: .whitespaces)
-            return "\(prefix)\(tag) \(cleaned.isEmpty ? provider : cleaned)"
+            return "\(prefix)\(tag) \(modelLabel ?? provider)"
         }
         if session != nil {
             return "\(prefix)AGY \(status.antigravitySessions.count)"
@@ -150,7 +156,8 @@ struct LaneCandidate {
         let name = state == .running || state == .waiting
             ? status.agent.telemetryProcessName(status.activeProcessName ?? status.agent.processName)
             : status.agent.telemetryName
-        let process = ProtocolSanitizer.truncateASCII(name, maxChars: 28 - prefix.count - cpuSuffix.count)
+        let budget = PulseKeyProtocol.maxPulseMessageBytes - prefix.count - cpuSuffix.count
+        let process = ProtocolSanitizer.truncateASCII(name, maxChars: budget)
             .trimmingCharacters(in: .whitespaces)
         return "\(prefix)\(process.isEmpty ? family.tag : process)\(cpuSuffix)"
     }

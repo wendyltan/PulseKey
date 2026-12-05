@@ -19,6 +19,7 @@ public final class PulseKeyStore {
     public private(set) var liveConsoleCards: [LiveConsoleCard] = []
     public private(set) var latestPulse: PulseMessage
     public private(set) var laneAgentIDs: [UUID] = []
+    public private(set) var laneModelLabels: [String?] = []
     public private(set) var frozenTargets: [FrozenTarget] = []
     public private(set) var activeGate: ActiveGateSession?
     public private(set) var lastEventNote: String?
@@ -56,6 +57,7 @@ public final class PulseKeyStore {
         }
         self.latestPulse = snap.latestPulse
         self.laneAgentIDs = snap.laneAgentIDs
+        self.laneModelLabels = snap.laneModelLabels
         self.frozenTargets = snap.frozenTargets
         self.activeGate = snap.activeGate
         self.lastEventNote = snap.lastEventNote

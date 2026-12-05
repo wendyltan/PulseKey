@@ -4,6 +4,7 @@ import Foundation
 public enum PulseKeyProtocol {
     public static let version: Int = 1
     public static let maxLineBytes: Int = 512
+    public static let maxPulseMessageBytes: Int = 28
     public static let maxLanes: Int = 3
     public static let ecgClockPeriodMilliseconds = 960_000
 
@@ -124,7 +125,7 @@ public struct PulseMessage: Codable, Sendable, Equatable {
         self.amp = ProtocolSanitizer.pulseAmplitude(amp)
         self.color = ProtocolSanitizer.sanitizeHexColor(color)
         self.dots = Array(dots.prefix(6)).map { min(max($0, 0), 4) }
-        self.msg = ProtocolSanitizer.truncateASCII(msg, maxChars: 28)
+        self.msg = ProtocolSanitizer.truncateASCII(msg, maxChars: PulseKeyProtocol.maxPulseMessageBytes)
         self.lanes = lanes.map { Array($0.prefix(PulseKeyProtocol.maxLanes)) }
         let laneCount = max(1, self.lanes?.count ?? 0)
         self.phase = phase.flatMap { values in

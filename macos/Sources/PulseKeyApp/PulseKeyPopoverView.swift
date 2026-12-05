@@ -169,6 +169,7 @@ struct ScopeDisplay: View {
         ECGStripView(
             pulse: store.latestPulse,
             laneAgentIDs: store.laneAgentIDs,
+            laneModelLabels: store.laneModelLabels,
             activeGate: store.activeGate,
             isVisible: isVisible,
             isHardwareOnline: store.connectionStatus == .connected || store.connectionStatus == .gatePending,

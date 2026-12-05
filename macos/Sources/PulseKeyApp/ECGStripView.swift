@@ -13,6 +13,7 @@ private enum CRTPalette {
 struct ECGStripView: View {
     let pulse: PulseMessage
     let laneAgentIDs: [UUID]
+    let laneModelLabels: [String?]
     let activeGate: ActiveGateSession?
     let isVisible: Bool
     let isHardwareOnline: Bool
@@ -123,24 +124,36 @@ struct ECGStripView: View {
 
     private func channel(_ lane: PulseLane, index: Int) -> some View {
         let color = Color(hex: lane.color)
+        let modelLabel = activeGate == nil && laneModelLabels.indices.contains(index) ? laneModelLabels[index] : nil
         let label = VStack {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("CH\(index + 1)")
                     .font(ScopePalette.silk)
                     .foregroundStyle(color)
+                    .fixedSize()
                 if lanes.count > 1 {
                     Text(lane.tag)
                         .font(ScopePalette.silk)
                         .foregroundStyle(CRTPalette.ink)
+                        .fixedSize()
+                }
+                if let modelLabel {
+                    Text("· \(modelLabel)")
+                        .font(ScopePalette.silk)
+                        .foregroundStyle(CRTPalette.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
                 if activeGate == nil {
                     Text("\(lane.bpm)")
                         .font(.system(size: lanes.count == 1 ? 21 : 15, weight: .medium, design: .monospaced))
                         .foregroundStyle(color)
+                        .fixedSize()
                     Text("BPM")
                         .font(ScopePalette.silk)
                         .foregroundStyle(CRTPalette.muted)
+                        .fixedSize()
                 }
             }
             Spacer(minLength: 0)
@@ -154,7 +167,7 @@ struct ECGStripView: View {
             if activeGate == nil, laneAgentIDs.indices.contains(index) {
                 Button { onFocusJump(laneAgentIDs[index]) } label: { label }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("切换焦点，通道 \(index + 1)，\(lane.tag)，\(lane.bpm) BPM")
+                    .accessibilityLabel("切换焦点，通道 \(index + 1)，\(lane.tag)\(modelLabel.map { "，\($0)" } ?? "")，\(lane.bpm) BPM")
             } else {
                 label.allowsHitTesting(false)
             }

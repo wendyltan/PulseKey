@@ -416,7 +416,7 @@ public final class ProcessRadar: @unchecked Sendable {
             return RadarTelemetry(PulseMessage(
                 agent: "SelfTest", state: .running, bpm: lanes[0].bpm, amp: lanes[0].amp, color: lanes[0].color,
                 dots: padDots([2, 2]), msg: "TEST: HYD-H + SOL-H", lanes: lanes
-            ))
+            ), laneModelLabels: ["gemini-4", "gpt-6.2"])
         }
         if testPeak {
             return RadarTelemetry(PulseMessage(
@@ -470,10 +470,30 @@ public final class ProcessRadar: @unchecked Sendable {
         let lanes = zip(visible, colors).map { $0.lane(color: $1) }
         let lead = lanes[dominantIndex]
         let owner = visible[dominantIndex]
+        let modelLabels = visible.map(\.modelLabel)
+        let message = lead.state == .running && lanes.count > 1
+            ? concurrentRunningMessage(lanes: lanes, modelLabels: modelLabels) : owner.message
         return RadarTelemetry(PulseMessage(
             agent: owner.status.agent.telemetryName, state: lead.state, bpm: lead.bpm, amp: lead.amp,
-            color: lead.color, dots: dots, msg: owner.message, lanes: lanes
-        ), laneAgentIDs: visible.map { $0.status.id })
+            color: lead.color, dots: dots, msg: message, lanes: lanes
+        ), laneAgentIDs: visible.map { $0.status.id }, laneModelLabels: modelLabels)
+    }
+
+    private func concurrentRunningMessage(lanes: [PulseLane], modelLabels: [String?]) -> String {
+        let prefix = "RUN: "
+        let tags = lanes.prefix(2).map(\.tag)
+        if lanes.count == 2 {
+            let summaries = zip(tags, modelLabels).map { tag, model in
+                model.map { "\(tag) \($0)" } ?? tag
+            }
+            let detailed = prefix + summaries.joined(separator: " + ")
+            if detailed.utf8.count <= PulseKeyProtocol.maxPulseMessageBytes { return detailed }
+        }
+        let omitted = lanes.count - tags.count
+        let suffix = omitted > 0 ? " (+\(omitted))" : ""
+        let compact = prefix + tags.joined(separator: " + ") + suffix
+        if compact.utf8.count <= PulseKeyProtocol.maxPulseMessageBytes { return compact }
+        return prefix + tags.joined(separator: "+") + suffix
     }
 
     public func dominantAgent(in statuses: [AgentLiveStatus]) -> AgentLiveStatus? {
