@@ -12,7 +12,7 @@
   <a href="#5-分钟快速上手"><img src="docs/assets/badge-macos.svg" alt="macOS 14+ · Swift 6" height="24" /></a>
   <a href="#esp32-s3-硬件狗能做什么"><img src="docs/assets/badge-esp32.svg" alt="ESP32-S3 ST7789 320x172 60FPS" height="24" /></a>
   <a href="docs/protocol.md"><img src="docs/assets/badge-protocol.svg" alt="USB-CDC NDJSON v1" height="24" /></a>
-  <a href="#第一步编译并安装-macos-应用"><img src="docs/assets/badge-tests.svg" alt="Tests 79/79 Passing" height="24" /></a>
+  <a href="#安全与零-tos-风险准则"><img src="docs/assets/badge-local.svg" alt="Privacy · Zero-Proxy" height="24" /></a>
 </p>
 
 *零代理 · 零 MITM · 零 API 篡改 · 纯操作系统级遥测与物理硬件联锁*
@@ -69,9 +69,9 @@ flowchart LR
     C <-->|"/dev/cu.usbmodem*\n10–20 Hz pulse / gate / cfg / btn / hello"| CDC
 ```
 
-* **遥测下行（Mac → ESP32）**：`ProcessRadar` 聚合每个已入列 Agent 及其子进程树（`ppid → pid`）的 CPU 占用，并结合 `T3 Code`、`Antigravity`、`ChatGPT（Codex Desktop）` 与独立 `Codex CLI`（`codex exec`）的只读本地 SQLite / JSONL 元数据（云端推理等待期稳态保持 `RUNNING`、`LIVE` 面板实时展示工具调用流，缺失时平滑回退 CPU 采样），按统一单调时钟（`ecg_ms`）以 10–20 Hz 通过原生 USB-CDC 推送最多 3 条并发心电轨。
+* **遥测下行（Mac → ESP32）**：`ProcessRadar` 聚合每个已入列 Agent 及其子进程树（`ppid → pid`）的 CPU 占用，并结合 `T3 Code`、`Antigravity`、`ChatGPT（Codex Desktop）` 与独立 `Codex CLI`（`codex exec`）的只读本地 SQLite / JSONL 元数据（云端推理等待期稳态保持 `RUNNING`、`LIVE` 面板实时展示工具调用流与逐轨模型名，缺失时平滑回退 CPU 采样），按统一单调时钟（`ecg_ms`）以 10–20 Hz 通过原生 USB-CDC 推送最多 3 条并发心电轨及多路聚合状态栏。
 * **物理控制上行（ESP32 → Mac）**：短按 `BOOT` 上报 `btn`（`focus`）一键把最需要处理的 Agent 窗口拉到前台；处于高危闸门时按住 `BOOT` 上报 `gate_resp`（`approve`）放行 `pulsekey-gate`。
-* **硬件在位联锁**：拔出 USB 硬件狗触发串口 EOF，立即仅向已入列且非受保护进程组发送 `SIGSTOP`；重新插回并经 `hello` 校验绑定 MAC 一致后自动发送 `SIGCONT` 无缝恢复。
+* **硬件在位联锁**：基于 IOKit VID/PID（`303A:1001`）自动发现并校验串口，拔出 USB 硬件狗触发串口 EOF，立即仅向已入列且非受保护进程组发送 `SIGSTOP`；换口或重新插回并经 `hello` 校验绑定 MAC 一致后自动发送 `SIGCONT` 无缝恢复。
 
 ---
 
@@ -98,7 +98,7 @@ flowchart LR
 环境要求：**macOS 14 (Sonoma)+** 与 **Xcode / Swift 6.0+**。
 
 ```bash
-# 1. 运行全量 Swift 单元与集成测试（79/79）
+# 1. 运行全量 Swift 单元与集成测试
 swift test --package-path macos
 
 # 2. 编译 Release 产物（PulseKeyApp + pulsekey-gate）
@@ -197,7 +197,7 @@ PulseKey/
 │   ├── Sources/PulseKeyCore/      # 进程雷达、ECG 数学模型、只读元数据读取器、NDJSON 协议、软冻结/闸门引擎、心跳音频
 │   ├── Sources/PulseKeyApp/       # TVA SwiftUI + AppKit 控制台、72 pt 旋钮、机械推拉开关
 │   ├── Sources/PulseKeyGateCLI/   # `pulsekey-gate` 高危命令物理签核 CLI 包装器
-│   └── Tests/PulseKeyCoreTests/   # 79 项核心单元与集成测试
+│   └── Tests/PulseKeyCoreTests/   # 核心单元与集成测试套件
 ├── firmware/
 │   ├── main/                      # ESP-IDF C11 固件（ST7789 DMA、心电合成、RMT RGB、USB-CDC）
 │   └── tests/                     # 宿主机 C11 逻辑与协议向量测试套件

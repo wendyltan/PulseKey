@@ -12,7 +12,7 @@
   <a href="#5-minute-quick-start"><img src="docs/assets/badge-macos.svg" alt="macOS 14+ · Swift 6" height="24" /></a>
   <a href="#what-the-esp32-s3-dongle-does"><img src="docs/assets/badge-esp32.svg" alt="ESP32-S3 ST7789 320x172 60FPS" height="24" /></a>
   <a href="docs/protocol.md"><img src="docs/assets/badge-protocol.svg" alt="USB-CDC NDJSON v1" height="24" /></a>
-  <a href="#step-1--build--launch-on-macos"><img src="docs/assets/badge-tests.svg" alt="Tests 79/79 Passing" height="24" /></a>
+  <a href="#security--zero-tos-risk-principles"><img src="docs/assets/badge-local.svg" alt="Privacy · Zero-Proxy" height="24" /></a>
 </p>
 
 *No proxies. No MITM. No API tampering. Pure OS-level telemetry and physical hardware interlock.*
@@ -69,9 +69,9 @@ flowchart LR
     C <-->|"/dev/cu.usbmodem*\n10–20 Hz pulse / gate / cfg / btn / hello"| CDC
 ```
 
-* **Telemetry Upstream (Host → Device)**: `ProcessRadar` aggregates descendant process-tree CPU (`ppid → pid`) for explicitly enrolled agents and combines read-only local SQLite/JSONL metadata for `T3 Code`, `Antigravity`, `ChatGPT (Codex Desktop)`, and standalone `Codex CLI` (`codex exec`) (steady `RUNNING` heartbeats during cloud inference and live tool-call streams in `LIVE`, with seamless CPU fallback), streaming `pulse` NDJSON frames with synchronized `ecg_ms` clock and up to 3 parallel lanes over native USB-CDC.
+* **Telemetry Upstream (Host → Device)**: `ProcessRadar` aggregates descendant process-tree CPU (`ppid → pid`) for explicitly enrolled agents and combines read-only local SQLite/JSONL metadata for `T3 Code`, `Antigravity`, `ChatGPT (Codex Desktop)`, and standalone `Codex CLI` (`codex exec`) (steady `RUNNING` heartbeats during cloud inference, per-lane model labels and live tool-call streams in `LIVE`, with seamless CPU fallback), streaming `pulse` NDJSON frames with synchronized `ecg_ms` clock, compact multi-lane ticker, and up to 3 parallel lanes over native USB-CDC.
 * **Physical Control Downstream (Device → Host)**: Short-pressing `BOOT` emits `btn` (`focus`) to raise the highest-priority agent window; long-pressing during an active `gate` emits `gate_resp` (`approve`) to unblock `pulsekey-gate`.
-* **Hardware Presence Interlock**: Unplugging the USB dongle triggers immediate EOF on the CDC descriptor, sending `SIGSTOP` only to enrolled non-protected process groups; re-plugging verifies the bound hardware MAC via `hello` before issuing `SIGCONT`.
+* **Hardware Presence Interlock**: Discovers dongles via IOKit VID/PID (`303A:1001`) with handshake timeout fallback; unplugging triggers immediate EOF on the CDC descriptor, sending `SIGSTOP` only to enrolled non-protected process groups, and re-plugging (even on a different USB port) verifies the bound hardware MAC via `hello` before issuing `SIGCONT`.
 
 ---
 
@@ -98,7 +98,7 @@ Even when your Mac menu-bar popover is closed, the physical dongle on your desk 
 Requires **macOS 14 (Sonoma)+** and **Xcode / Swift 6.0+**.
 
 ```bash
-# 1. Run all 79 Swift unit & integration tests
+# 1. Run the full Swift unit & integration test suite
 swift test --package-path macos
 
 # 2. Compile Release binaries (PulseKeyApp + pulsekey-gate)
@@ -197,7 +197,7 @@ PulseKey/
 │   ├── Sources/PulseKeyCore/      # Radar, ECG math, read-only metadata readers, NDJSON protocol, freeze/gate, audio
 │   ├── Sources/PulseKeyApp/       # TVA SwiftUI + AppKit console, rotary knob, mechanical switches
 │   ├── Sources/PulseKeyGateCLI/   # `pulsekey-gate` hardware-in-the-loop CLI wrapper
-│   └── Tests/PulseKeyCoreTests/   # 79 unit & integration tests
+│   └── Tests/PulseKeyCoreTests/   # Core unit & integration test suite
 ├── firmware/
 │   ├── main/                      # ESP-IDF C11 firmware (ST7789 DMA, ECG synth, RMT RGB, CDC)
 │   └── tests/                     # Host C11 logic & protocol vector test suite
